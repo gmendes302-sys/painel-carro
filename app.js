@@ -1,0 +1,358 @@
+import { Elm327, PIDS, parseSupported, decodePid, parseDtcs } from './obd.js';
+import { BatteryMonitor } from './bm2.js';
+import { SimElm, SimBattery } from './sim.js';
+
+const $ = (s) => document.querySelector(s);
+const HIST = 150; // pontos guardados para os gráficos
+
+const state = {
+  values: {},
+  history: {},
+  session: [],
+  obd: null,
+  bat: null,
+  batVoltage: null,
+  polling: false,
+  supported: null,
+  wakeLock: null,
+};
+
+// ---------- utilidades ----------
+function log(msg) {
+  const el = $('#log');
+  el.textContent = (`[${new Date().toLocaleTimeString('pt-BR')}] ${msg}\n` + el.textContent).slice(0, 10000);
+  console.log(msg);
+}
+const fmt = (v, dec = 0) => (v == null || Number.isNaN(v) ? '--' : v.toFixed(dec).replace('.', ','));
+
+function drawSpark(canvas, data, color = '#4da3ff', opts = {}) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  if (!data || data.length < 2) return;
+  let min = Math.min(...data), max = Math.max(...data);
+  if (opts.min != null) min = Math.min(min, opts.min);
+  if (opts.max != null) max = Math.max(max, opts.max);
+  if (max - min < 1e-6) { max += 1; min -= 1; }
+  const x = (i) => (i / (HIST - 1)) * w;
+  const y = (v) => h - 3 - ((v - min) / (max - min)) * (h - 6);
+  const off = HIST - data.length;
+  if (opts.bands) {
+    for (const b of opts.bands) {
+      ctx.fillStyle = b.color;
+      const y1 = y(Math.min(b.to, max)), y2 = y(Math.max(b.from, min));
+      ctx.fillRect(0, y1, w, y2 - y1);
+    }
+  }
+  ctx.beginPath();
+  data.forEach((v, i) => (i ? ctx.lineTo(x(i + off), y(v)) : ctx.moveTo(x(i + off), y(v))));
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+}
+
+// ---------- abas ----------
+document.querySelectorAll('.tabs button').forEach((b) =>
+  b.addEventListener('click', () => {
+    document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('active', x === b));
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + b.dataset.tab));
+    redrawAll();
+  })
+);
+
+// ---------- painel ----------
+function buildGauges() {
+  const grid = $('#gauges');
+  grid.innerHTML = '';
+  const list = PIDS.filter((p) => !state.supported || state.supported.has(p.pid));
+  for (const p of list) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.id = 'g-' + p.key;
+    card.innerHTML = `<div class="label">${p.name}</div>
+      <div class="value"><span class="v">--</span><small> ${p.unit}</small></div>
+      <canvas class="spark"></canvas>`;
+    grid.appendChild(card);
+  }
+  $('#painel-hint').hidden = true;
+}
+
+function updateGauge(p) {
+  const card = $('#g-' + p.key);
+  if (!card) return;
+  card.querySelector('.v').textContent = fmt(state.values[p.key], p.dec);
+  if (card.offsetParent) drawSpark(card.querySelector('canvas'), state.history[p.key]);
+}
+
+function record(key, value) {
+  state.values[key] = value;
+  (state.history[key] ||= []).push(value);
+  if (state.history[key].length > HIST) state.history[key].shift();
+  const p = PIDS.find((x) => x.key === key);
+  if (p) updateGauge(p);
+  if (key === 'ecuVolt' && !state.bat) updateBattery(value, 'ECU do carro (PID 42)');
+  checkAlerts();
+}
+
+function redrawAll() {
+  PIDS.forEach(updateGauge);
+  drawBatChart();
+}
+
+// ---------- bateria ----------
+function batteryStatus(v, running) {
+  if (running) {
+    if (v < 13.2) return ['Alternador pode não estar carregando', 'bad'];
+    if (v > 14.9) return ['Tensão de carga alta demais', 'bad'];
+    return ['Alternador carregando normalmente', 'ok'];
+  }
+  if (v >= 12.6) return ['Carga completa (~100%)', 'ok'];
+  if (v >= 12.4) return ['Carga boa (~75%)', 'ok'];
+  if (v >= 12.2) return ['Carga média (~50%)', 'warn'];
+  if (v >= 12.0) return ['Carga baixa (~25%)', 'warn'];
+  return ['Bateria descarregada', 'bad'];
+}
+
+function isRunning() {
+  if (state.values.rpm != null) return state.values.rpm > 400;
+  return state.batVoltage != null && state.batVoltage > 13.3;
+}
+
+function updateBattery(v, source) {
+  state.batVoltage = v;
+  (state.history.battery ||= []).push(v);
+  if (state.history.battery.length > HIST) state.history.battery.shift();
+  $('#bat-v').textContent = fmt(v, 2);
+  const [msg, cls] = batteryStatus(v, isRunning());
+  const badge = $('#bat-msg');
+  badge.textContent = msg;
+  badge.className = 'badge ' + cls;
+  $('#bat-src').textContent = 'Fonte: ' + source;
+  drawBatChart();
+  checkAlerts();
+}
+
+function drawBatChart() {
+  const c = $('#bat-chart');
+  if (!c.offsetParent || !state.history.battery) return;
+  drawSpark(c, state.history.battery, '#3ccf7a', {
+    min: 11.5,
+    max: 15,
+    bands: [
+      { from: 0, to: 12.0, color: 'rgba(255,93,93,.08)' },
+      { from: 13.7, to: 14.7, color: 'rgba(60,207,122,.08)' },
+    ],
+  });
+}
+
+// ---------- alertas ----------
+function checkAlerts() {
+  const a = [];
+  const v = state.values;
+  if (v.coolant > 105) a.push(['bad', `Motor superaquecendo: ${fmt(v.coolant)} °C`]);
+  else if (v.coolant > 100) a.push(['warn', `Temperatura do motor alta: ${fmt(v.coolant)} °C`]);
+  if (state.batVoltage != null) {
+    const [msg, cls] = batteryStatus(state.batVoltage, isRunning());
+    if (cls === 'bad') a.push(['bad', `Bateria: ${msg} (${fmt(state.batVoltage, 2)} V)`]);
+  }
+  if (v.fuel != null && v.fuel < 10) a.push(['warn', `Combustível na reserva: ${fmt(v.fuel)}%`]);
+  $('#alerts').innerHTML = a.map(([c, m]) => `<div class="alert ${c === 'warn' ? 'warn' : ''}">${m}</div>`).join('');
+}
+
+// ---------- OBD ----------
+async function detectSupported(obd) {
+  const sup = new Set();
+  for (const base of ['00', '20', '40']) {
+    try {
+      const r = await obd.send('01' + base, 8000);
+      const s = parseSupported(r, base);
+      s.forEach((x) => sup.add(x));
+      const next = (parseInt(base, 16) + 0x20).toString(16).toUpperCase().padStart(2, '0');
+      if (!s.has(next)) break;
+    } catch (e) {
+      log(`Falha ao ler PIDs suportados (${base}): ${e.message}`);
+      break;
+    }
+  }
+  return sup.size ? sup : null;
+}
+
+async function startObd(obd) {
+  state.obd = obd;
+  obd.ondisconnect = () => onObdDisconnected();
+  const id = await obd.connect();
+  $('#st-obd').classList.add('on');
+  $('#obd-info').textContent = `${obd.name} · ${id}`;
+  log(`OBD conectado: ${id}`);
+  state.supported = await detectSupported(obd);
+  log(`PIDs suportados: ${state.supported ? [...state.supported].join(' ') : 'não detectados (tentando todos)'}`);
+  buildGauges();
+  $('#dtc-hint').hidden = true;
+  keepAwake();
+  pollLoop();
+}
+
+async function pollLoop() {
+  if (state.polling) return;
+  state.polling = true;
+  const active = PIDS.filter((p) => !state.supported || state.supported.has(p.pid));
+  const fast = active.filter((p) => p.fast);
+  const slow = active.filter((p) => !p.fast);
+  const fails = {};
+  let i = 0;
+  while (state.polling && state.obd?.connected) {
+    const batch = [...fast];
+    if (slow.length) batch.push(slow[i++ % slow.length]);
+    for (const p of batch) {
+      if (!state.polling || !state.obd?.connected) break;
+      if (fails[p.pid] >= 5) continue; // PID que o carro não responde
+      try {
+        const r = await state.obd.send('01' + p.pid);
+        const v = decodePid(r, p);
+        if (v == null) fails[p.pid] = (fails[p.pid] || 0) + 1;
+        else { fails[p.pid] = 0; record(p.key, v); }
+      } catch (e) {
+        log(`Erro lendo ${p.name}: ${e.message}`);
+      }
+    }
+  }
+  state.polling = false;
+}
+
+function onObdDisconnected() {
+  state.polling = false;
+  state.obd = null;
+  $('#st-obd').classList.remove('on');
+  $('#obd-info').textContent = 'Desconectado';
+  log('OBD desconectado');
+}
+
+$('#btn-obd').addEventListener('click', async () => {
+  if (state.obd) return;
+  try {
+    await startObd(new Elm327(log));
+  } catch (e) {
+    log(`Não foi possível conectar o OBD: ${e.message}`);
+    state.obd?.disconnect();
+    onObdDisconnected();
+  }
+});
+$('#btn-obd-off').addEventListener('click', () => state.obd?.disconnect());
+
+// ---------- códigos de falha ----------
+$('#btn-dtc').addEventListener('click', async () => {
+  if (!state.obd) return alert('Conecte o adaptador OBD2 primeiro.');
+  const ul = $('#dtc-list');
+  ul.innerHTML = '<li>Lendo...</li>';
+  try {
+    const r = await state.obd.send('03', 8000);
+    const codes = parseDtcs(r, state.obd.isCan);
+    log(`Resposta modo 03: ${r.trim()}`);
+    ul.innerHTML = codes.length
+      ? codes.map((c) => `<li><span class="code">${c}</span>
+          <a href="https://www.google.com/search?q=${c}+c%C3%B3digo+de+falha" target="_blank" rel="noopener">pesquisar</a></li>`).join('')
+      : '<li>Nenhum código de falha armazenado ✔</li>';
+  } catch (e) {
+    ul.innerHTML = `<li>Erro: ${e.message}</li>`;
+  }
+});
+
+$('#btn-clear').addEventListener('click', async () => {
+  if (!state.obd) return alert('Conecte o adaptador OBD2 primeiro.');
+  if (!confirm('Apagar os códigos de falha e apagar a luz de injeção?\nFaça isso com a ignição ligada e o motor DESLIGADO.')) return;
+  try {
+    const r = await state.obd.send('04', 8000);
+    log(`Resposta modo 04: ${r.trim()}`);
+    $('#dtc-list').innerHTML = r.includes('44') ? '<li>Códigos apagados.</li>' : `<li>O carro respondeu: ${r.trim()}</li>`;
+  } catch (e) {
+    $('#dtc-list').innerHTML = `<li>Erro: ${e.message}</li>`;
+  }
+});
+
+// ---------- monitor de bateria ----------
+async function startBattery(bat) {
+  state.bat = bat;
+  bat.onreading = (r) => updateBattery(r.voltage, `${bat.name} (${r.model})`);
+  bat.ondisconnect = () => {
+    state.bat = null;
+    $('#st-bat').classList.remove('on');
+    $('#bat-info').textContent = 'Desconectado';
+    log('Bateria desconectada');
+  };
+  await bat.connect();
+  $('#st-bat').classList.add('on');
+  $('#bat-info').textContent = bat.name;
+  keepAwake();
+}
+
+$('#btn-bat').addEventListener('click', async () => {
+  if (state.bat) return;
+  try {
+    await startBattery(new BatteryMonitor(log));
+  } catch (e) {
+    log(`Não foi possível conectar a bateria: ${e.message}`);
+    state.bat = null;
+  }
+});
+$('#btn-bat-off').addEventListener('click', () => state.bat?.disconnect());
+
+// ---------- demonstração ----------
+$('#btn-demo').addEventListener('click', async () => {
+  state.obd?.disconnect();
+  state.bat?.disconnect();
+  await startObd(new SimElm());
+  await startBattery(new SimBattery());
+  document.querySelector('.tabs button[data-tab="painel"]').click();
+});
+
+// ---------- gravação ----------
+setInterval(() => {
+  if (!state.obd && !state.bat) return;
+  state.session.push({ hora: new Date().toISOString(), ...state.values, bateria: state.batVoltage });
+  if (state.session.length > 36000) state.session.shift(); // ~10 h
+  $('#rec-info').textContent = `${state.session.length} amostras nesta sessão (1 por segundo).`;
+}, 1000);
+
+$('#btn-csv').addEventListener('click', () => {
+  if (!state.session.length) return alert('Nada gravado ainda.');
+  const cols = ['hora', ...PIDS.map((p) => p.key), 'bateria'];
+  const lines = [cols.join(';')].concat(
+    state.session.map((s) => cols.map((c) => (typeof s[c] === 'number' ? s[c].toFixed(2).replace('.', ',') : s[c] ?? '')).join(';'))
+  );
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `carro-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.csv`;
+  a.click();
+});
+
+// ---------- tela sempre ligada ----------
+async function keepAwake() {
+  try {
+    if ('wakeLock' in navigator && !state.wakeLock) {
+      state.wakeLock = await navigator.wakeLock.request('screen');
+      state.wakeLock.addEventListener('release', () => (state.wakeLock = null));
+    }
+  } catch (e) {
+    log(`Tela sempre ligada indisponível: ${e.message}`);
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && (state.obd || state.bat)) keepAwake();
+});
+window.addEventListener('resize', redrawAll);
+
+// ---------- inicialização ----------
+if (!navigator.bluetooth) {
+  $('#bt-missing').hidden = false;
+  $('#btn-obd').disabled = true;
+  $('#btn-bat').disabled = true;
+}
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
