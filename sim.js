@@ -46,13 +46,22 @@ const ENC = {
 function supportMask(base) {
   const b = parseInt(base, 16);
   let mask = 0;
-  for (const p of PIDS) {
-    const n = parseInt(p.pid, 16);
+  for (const pid of [...PIDS.map((p) => p.pid), '01', '1C', '21', '31', '51']) {
+    const n = parseInt(pid, 16);
     if (n > b && n <= b + 32) mask |= 1 << (31 - (n - b - 1));
   }
   if (b + 32 < 0x60) mask |= 1; // indica que existe a próxima faixa
   return (mask >>> 0).toString(16).toUpperCase().padStart(8, '0');
 }
+
+// Monta uma resposta CAN em vários quadros, como o ELM327 devolve com ATS0/ATH0.
+function canMultiFrame(bytes) {
+  const hex = bytes.map(h2);
+  const lines = [bytes.length.toString(16).toUpperCase().padStart(3, '0'), '0:' + hex.slice(0, 6).join('')];
+  for (let i = 6, n = 1; i < hex.length; i += 7, n++) lines.push(((n % 16).toString(16).toUpperCase()) + ':' + hex.slice(i, i + 7).join('').padEnd(14, '0'));
+  return lines.join('\r');
+}
+const ascii = (t) => [...t].map((c) => c.charCodeAt(0));
 
 export class SimElm {
   constructor() {
@@ -61,6 +70,8 @@ export class SimElm {
     this.isCan = true;
     this.name = 'Simulador ELM327';
     this.dtcs = ['0133', '0302'];
+    this.pending = ['0401'];
+    this.protocol = 'CAN 11 bits 500k';
   }
   async connect() {
     await sleep(300);
@@ -74,8 +85,18 @@ export class SimElm {
     if (cmd === 'ATDPN') return 'A6';
     if (cmd.startsWith('AT')) return 'OK';
     if (cmd === '03') return this.dtcs.length ? '43' + h2(this.dtcs.length) + this.dtcs.join('') : '4300';
+    if (cmd === '07') return this.pending.length ? '47' + h2(this.pending.length) + this.pending.join('') : '4700';
+    if (cmd === '0902') return canMultiFrame([0x49, 0x02, 0x01, ...ascii('93XSMULADK0123456')]);
+    if (cmd === '0904') return canMultiFrame([0x49, 0x04, 0x01, ...ascii('SIM1234567890ABC')]);
+    if (cmd === '090A') return canMultiFrame([0x49, 0x0a, 0x01, ...ascii('ECM-EngineControl'), 0, 0, 0]);
+    if (cmd === '0101') return '4101' + h2(this.dtcs.length ? 0x80 | this.dtcs.length : 0) + '076500';
+    if (cmd === '011C') return '411C06';
+    if (cmd === '0151') return '415104';
+    if (cmd === '0121') return '41210' + '0F3';
+    if (cmd === '0131') return '41310' + '4B2';
     if (cmd === '04') {
       this.dtcs = [];
+      this.pending = [];
       return '44';
     }
     if (/^01(00|20|40)$/.test(cmd)) return '41' + cmd.slice(2) + supportMask(cmd.slice(2));

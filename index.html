@@ -29,6 +29,20 @@
 
   <main>
     <section id="tab-painel" class="tab active">
+      <div id="veiculo" class="card vehicle">
+        <div class="vh-top">
+          <div>
+            <div class="vh-title" id="vh-title">Seu carro</div>
+            <div class="vh-sub" id="vh-sub">Toque em Editar para cadastrar modelo e motor</div>
+          </div>
+          <button id="btn-vh-edit" class="ghost small">Editar</button>
+        </div>
+        <div class="vh-chips" id="vh-chips"></div>
+        <details id="vh-more" hidden>
+          <summary>Mais detalhes</summary>
+          <dl id="vh-details"></dl>
+        </details>
+      </div>
       <p class="hint" id="painel-hint">Nenhum adaptador conectado. Vá em <b>Conexões</b> para conectar o OBD2 ou ligar o modo demonstração.</p>
       <div id="gauges" class="grid"></div>
     </section>
@@ -57,6 +71,16 @@
       </div>
       <p class="hint" id="dtc-hint">Conecte o adaptador OBD2 para ler os códigos.</p>
       <ul id="dtc-list" class="list"></ul>
+
+      <div class="card">
+        <div class="label">Diagnóstico com o Claude</div>
+        <p class="sub">O Claude pesquisa relatos de donos do mesmo modelo, ano e plataforma (fóruns, oficinas, recalls) e sugere por onde começar, do conserto mais simples ao mais caro.</p>
+        <label class="field">Sintomas (opcional)
+          <textarea id="sintomas" rows="3" placeholder="Ex.: acenderam juntas as luzes de controle de tração, estabilidade e bloqueio do diferencial"></textarea>
+        </label>
+        <div class="row"><button id="btn-claude">Analisar com o Claude</button></div>
+        <p class="sub" id="claude-info"></p>
+      </div>
     </section>
 
     <section id="tab-conexoes" class="tab">
@@ -98,6 +122,18 @@
       </div>
     </section>
   </main>
+
+  <dialog id="vh-dialog">
+    <form method="dialog" id="vh-form">
+      <h2>Dados do carro</h2>
+      <p class="sub">O OBD2 informa o chassi (VIN) e dados da central, mas não o modelo, o motor nem a placa. Preencha o que quiser; fica salvo só no seu celular.</p>
+      <div id="vh-fields"></div>
+      <div class="row end">
+        <button value="cancel" class="ghost" formnovalidate>Cancelar</button>
+        <button value="save" id="vh-save">Salvar</button>
+      </div>
+    </form>
+  </dialog>
 
   <script type="module" src="app.js"></script>
 </body>

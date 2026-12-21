@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { PIDS, decodePid, parseSupported, parseDtcs, dtcFromHex } from '../obd.js';
+import { PIDS, decodePid, parseSupported, parseDtcs, dtcFromHex, parseMode09 } from '../obd.js';
+import { decodeVin } from '../vehicle.js';
 import { decodePacket, aesEncryptNoPad } from '../bm2.js';
 
 const P = (k) => PIDS.find((p) => p.key === k);
@@ -28,4 +29,14 @@ assert.equal(r.voltage, 12.5);
 // também confere a função de cifra do app
 const enc2 = await aesEncryptNoPad(new Uint8Array(key), new Uint8Array(plain));
 assert.equal(Buffer.from(enc2).toString('hex'), enc.toString('hex'));
+
+// Modo 07 (pendentes) e modo 09 (VIN)
+assert.deepEqual(parseDtcs('47010401', true, '47'), ['P0401']);
+const vinCan = '014\r0:4902013933 58\r1:534D554C41444B\r2:30313233343536';
+assert.equal(parseMode09(vinCan, '02'), '93XSMULADK0123456');
+const vinOld = '490201000000 39\r4902023358534D\r490203554C4144\r4902044B303132\r49020533343536';
+assert.equal(parseMode09(vinOld, '02').replace(/\s/g, ''), '93XSMULADK0123456');
+assert.equal(parseMode09('NO DATA', '02'), null);
+assert.deepEqual(decodeVin('93XSMULADK0123456'), { maker: 'Mitsubishi (Brasil)', year: 2019 });
+assert.deepEqual(decodeVin('9BWZZZ377ST004251'), { maker: 'Volkswagen (Brasil)', year: 2025 });
 console.log('Todos os testes passaram');

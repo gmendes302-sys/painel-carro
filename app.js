@@ -1,6 +1,7 @@
 import { Elm327, PIDS, parseSupported, decodePid, parseDtcs } from './obd.js';
 import { BatteryMonitor } from './bm2.js';
 import { SimElm, SimBattery } from './sim.js';
+import { readVehicleInfo, decodeVin, MANUAL_FIELDS, loadManual, saveManual } from './vehicle.js';
 
 const $ = (s) => document.querySelector(s);
 const HIST = 150; // pontos guardados para os gráficos
@@ -15,6 +16,9 @@ const state = {
   polling: false,
   supported: null,
   wakeLock: null,
+  vehicle: {},
+  manual: loadManual(),
+  dtcs: { stored: [], pending: [] },
 };
 
 // ---------- utilidades ----------
@@ -164,6 +168,69 @@ function checkAlerts() {
   $('#alerts').innerHTML = a.map(([c, m]) => `<div class="alert ${c === 'warn' ? 'warn' : ''}">${m}</div>`).join('');
 }
 
+// ---------- cabeçalho do veículo ----------
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+function vehicleSummary() {
+  const v = state.vehicle, m = state.manual;
+  const dec = decodeVin(v.vin) || {};
+  return {
+    title: m.modelo || dec.maker || 'Seu carro',
+    maker: dec.maker,
+    year: m.ano || (dec.year ? `${dec.year} (pelo chassi)` : null),
+    motor: m.motor,
+    fuel: v.fuelType,
+  };
+}
+
+function renderVehicle() {
+  const v = state.vehicle, m = state.manual, sum = vehicleSummary();
+  $('#vh-title').textContent = sum.title;
+  const sub = [sum.maker && sum.maker !== sum.title ? sum.maker : null, sum.year, m.placa].filter(Boolean);
+  $('#vh-sub').textContent = sub.length ? sub.join(' · ') : 'Toque em Editar para cadastrar modelo e motor';
+
+  const chips = [];
+  const chip = (label, value, cls = '') => chips.push(`<div class="chip ${cls}"><b>${label}</b>${esc(value)}</div>`);
+  if (v.vin) chip('Chassi (VIN)', v.vin, 'mono');
+  if (m.motor) chip('Motor', m.motor);
+  if (m.numMotor) chip('Nº do motor', m.numMotor, 'mono');
+  if (v.fuelType) chip('Combustível', v.fuelType);
+  if (m.km) chip('Km', Number(m.km).toLocaleString('pt-BR'));
+  if (v.mil != null) chip('Luz de injeção', v.mil ? `Acesa · ${v.dtcCount} código(s)` : 'Apagada', v.mil ? 'bad' : 'ok');
+  if (state.obd?.protocol) chip('Protocolo', state.obd.protocol);
+  $('#vh-chips').innerHTML = chips.join('');
+
+  const det = [
+    ['Calibração', v.calibration],
+    ['Central (ECU)', v.ecuName],
+    ['Padrão OBD', v.obdStandard],
+    ['Adaptador', state.obd?.elmId],
+    ['Km desde que apagou os códigos', v.kmSinceClear != null ? `${v.kmSinceClear.toLocaleString('pt-BR')} km` : null],
+    ['Km rodados com a luz acesa', v.kmWithMil != null ? `${v.kmWithMil.toLocaleString('pt-BR')} km` : null],
+  ].filter(([, x]) => x != null && x !== '');
+  $('#vh-details').innerHTML = det.map(([k, x]) => `<dt>${k}</dt><dd>${esc(x)}</dd>`).join('');
+  $('#vh-more').hidden = det.length === 0;
+}
+
+$('#vh-fields').innerHTML = MANUAL_FIELDS.map(
+  (f) => `<label class="field">${f.label}<input name="${f.key}" placeholder="${esc(f.placeholder)}" autocomplete="off"></label>`
+).join('');
+$('#btn-vh-edit').addEventListener('click', () => {
+  for (const f of MANUAL_FIELDS) $('#vh-form').elements[f.key].value = state.manual[f.key] || '';
+  $('#vh-dialog').showModal();
+});
+$('#vh-dialog').addEventListener('close', () => {
+  if ($('#vh-dialog').returnValue !== 'save') return;
+  const data = {};
+  for (const f of MANUAL_FIELDS) {
+    const val = $('#vh-form').elements[f.key].value.trim();
+    if (val) data[f.key] = val;
+  }
+  state.manual = data;
+  saveManual(data);
+  renderVehicle();
+});
+
 // ---------- OBD ----------
 async function detectSupported(obd) {
   const sup = new Set();
@@ -193,6 +260,10 @@ async function startObd(obd) {
   log(`PIDs suportados: ${state.supported ? [...state.supported].join(' ') : 'não detectados (tentando todos)'}`);
   buildGauges();
   $('#dtc-hint').hidden = true;
+  obd.elmId = id;
+  state.vehicle = await readVehicleInfo(obd, state.supported);
+  log(`Veículo: ${JSON.stringify(state.vehicle)}`);
+  renderVehicle();
   keepAwake();
   pollLoop();
 }
@@ -250,13 +321,24 @@ $('#btn-dtc').addEventListener('click', async () => {
   const ul = $('#dtc-list');
   ul.innerHTML = '<li>Lendo...</li>';
   try {
-    const r = await state.obd.send('03', 8000);
-    const codes = parseDtcs(r, state.obd.isCan);
-    log(`Resposta modo 03: ${r.trim()}`);
-    ul.innerHTML = codes.length
-      ? codes.map((c) => `<li><span class="code">${c}</span>
-          <a href="https://www.google.com/search?q=${c}+c%C3%B3digo+de+falha" target="_blank" rel="noopener">pesquisar</a></li>`).join('')
-      : '<li>Nenhum código de falha armazenado ✔</li>';
+    const r3 = await state.obd.send('03', 8000);
+    log(`Resposta modo 03: ${r3.trim()}`);
+    const stored = parseDtcs(r3, state.obd.isCan, '43');
+    let pending = [];
+    try {
+      const r7 = await state.obd.send('07', 8000);
+      log(`Resposta modo 07: ${r7.trim()}`);
+      pending = parseDtcs(r7, state.obd.isCan, '47').filter((c) => !stored.includes(c));
+    } catch (e) {
+      log(`Códigos pendentes indisponíveis: ${e.message}`);
+    }
+    state.dtcs = { stored, pending };
+    const item = (c, p) => `<li><span><span class="code">${c}</span>${p ? '<span class="pend">pendente</span>' : ''}</span>
+      <a href="https://www.google.com/search?q=${c}+c%C3%B3digo+de+falha" target="_blank" rel="noopener">pesquisar</a></li>`;
+    ul.innerHTML =
+      stored.length + pending.length
+        ? stored.map((c) => item(c, false)).join('') + pending.map((c) => item(c, true)).join('')
+        : '<li>Nenhum código de falha registrado ✔</li>';
   } catch (e) {
     ul.innerHTML = `<li>Erro: ${e.message}</li>`;
   }
@@ -272,6 +354,67 @@ $('#btn-clear').addEventListener('click', async () => {
   } catch (e) {
     $('#dtc-list').innerHTML = `<li>Erro: ${e.message}</li>`;
   }
+});
+
+// ---------- diagnóstico com o Claude ----------
+function buildDiagnosisPrompt() {
+  const v = state.vehicle, m = state.manual, sum = vehicleSummary();
+  const car = [
+    m.modelo ? `Modelo: ${m.modelo}` : sum.maker ? `Fabricante: ${sum.maker}` : null,
+    sum.year ? `Ano: ${sum.year}` : null,
+    m.motor ? `Motor: ${m.motor}` : null,
+    v.fuelType ? `Combustível: ${v.fuelType}` : null,
+    m.km ? `Quilometragem: ${m.km} km` : null,
+    v.vin ? `Chassi (VIN): ${v.vin}` : null,
+  ].filter(Boolean);
+  const { stored, pending } = state.dtcs;
+  const val = state.values;
+  const live = [
+    val.coolant != null && `temperatura do motor ${fmt(val.coolant)} °C`,
+    val.rpm != null && `rotação ${fmt(val.rpm)} rpm`,
+    state.batVoltage != null && `bateria ${fmt(state.batVoltage, 2)} V`,
+    val.stft != null && `correção curta ${fmt(val.stft, 1)}%`,
+    val.ltft != null && `correção longa ${fmt(val.ltft, 1)}%`,
+    val.map != null && `pressão do coletor ${fmt(val.map)} kPa`,
+    val.maf != null && `MAF ${fmt(val.maf, 1)} g/s`,
+  ].filter(Boolean);
+  const sintomas = $('#sintomas').value.trim();
+
+  return [
+    'Preciso de ajuda para diagnosticar um problema no meu carro.',
+    '',
+    car.length ? car.join('\n') : '(dados do carro não informados)',
+    '',
+    stored.length ? `Códigos de falha confirmados (OBD2): ${stored.join(', ')}` : 'Nenhum código de falha confirmado lido pelo OBD2 genérico.',
+    pending.length ? `Códigos pendentes: ${pending.join(', ')}` : null,
+    sintomas ? `Sintomas: ${sintomas}` : null,
+    live.length ? `Leituras atuais: ${live.join(', ')}.` : null,
+    v.kmWithMil != null ? `Km rodados com a luz de injeção acesa: ${v.kmWithMil}.` : null,
+    '',
+    'Por favor, pesquise na internet (fóruns de donos deste modelo e plataforma no Brasil e no exterior, grupos, oficinas especializadas, boletins técnicos e recalls) relatos de outros donos do mesmo modelo, ano e motor com esses códigos ou sintomas, e me diga:',
+    '1. As causas mais comuns NESTE carro específico (não só a definição genérica do código), com a frequência com que aparecem nos relatos.',
+    '2. O que resolveu na prática para outros donos, ordenado do mais simples e barato (mangueira solta, limpeza de sensor, conector) ao mais caro.',
+    '3. Testes que eu mesmo posso fazer para confirmar cada hipótese antes de trocar peças.',
+    '4. Se é seguro continuar rodando com o carro até o conserto.',
+    'Cite as fontes que encontrar.',
+  ].filter((x) => x !== null).join('\n');
+}
+
+$('#btn-claude').addEventListener('click', async () => {
+  const { stored, pending } = state.dtcs;
+  if (!stored.length && !pending.length && !$('#sintomas').value.trim()) {
+    return alert('Leia os códigos de falha ou descreva os sintomas antes de pedir a análise.');
+  }
+  const prompt = buildDiagnosisPrompt();
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(prompt);
+    copied = true;
+  } catch {}
+  $('#claude-info').textContent = copied
+    ? 'Pedido copiado. Se o texto não aparecer no Claude, é só colar.'
+    : 'Abrindo o Claude...';
+  window.open('https://claude.ai/new?q=' + encodeURIComponent(prompt), '_blank', 'noopener');
 });
 
 // ---------- monitor de bateria ----------
@@ -348,6 +491,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('resize', redrawAll);
 
 // ---------- inicialização ----------
+renderVehicle();
 if (!navigator.bluetooth) {
   $('#bt-missing').hidden = false;
   $('#btn-obd').disabled = true;

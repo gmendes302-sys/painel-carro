@@ -4,7 +4,9 @@ App web (PWA) para Android que lê, em tempo real:
 
 - **OBD2** por um adaptador ELM327 Bluetooth BLE: rotação, velocidade, temperatura do motor, carga, acelerador, tensão, combustível, MAF, pressão do coletor e correções de combustível.
 - **Bateria** pelo monitor Ancel BM200 (protocolo BM2/BM6).
-- **Códigos de falha**: ler e apagar.
+- **Códigos de falha**: confirmados e pendentes; ler e apagar.
+- **Dados do carro** no topo do painel: chassi (VIN) com fabricante e ano, combustível, luz de injeção, protocolo, calibração e central. Modelo, motor, nº do motor, placa e km são digitados pelo dono (o OBD2 não informa) e ficam salvos só no celular.
+- **Diagnóstico com o Claude**: monta um pedido com o carro, os códigos, os sintomas e as leituras atuais e abre o Claude para pesquisar relatos de donos do mesmo modelo e o que resolveu na prática.
 
 Também mostra alertas (superaquecimento, bateria fraca, alternador), mantém a tela ligada e exporta a sessão em CSV.
 
@@ -35,11 +37,13 @@ node test/unit.mjs            # testes de decodificação
 | `obd.js` | Conexão BLE com o ELM327, PIDs e decodificação |
 | `bm2.js` | Leitura e decifragem do monitor de bateria BM200 |
 | `sim.js` | Simuladores de carro e bateria (modo demonstração) |
-| `app.js` | Interface, alertas, gravação |
+| `vehicle.js` | Dados do veículo (VIN, modo 09) e cadastro manual |
+| `app.js` | Interface, alertas, gravação, diagnóstico com o Claude |
 
 ## Próximos passos
 
 - Histórico salvo no celular e gráficos de viagem
-- Análise com o Claude (explicar códigos de falha, tendências da bateria)
+- Análise com o Claude dentro do próprio app (via API)
+- Leitura de módulos de fabricante (ABS, ASC, câmbio)
 - Consumo médio estimado (MAF + velocidade)
 - Versão nativa (Android) para ler em segundo plano com a tela desligada

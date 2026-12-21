@@ -74,19 +74,19 @@ export function dtcFromHex(h) {
   return letter + ((n >> 12) & 3) + (n & 0xfff).toString(16).toUpperCase().padStart(3, '0');
 }
 
-// Decodifica a resposta do modo 03 (códigos de falha armazenados).
-export function parseDtcs(resp, isCan) {
+// Decodifica a resposta do modo 03 (códigos confirmados) ou 07 (pendentes).
+export function parseDtcs(resp, isCan, mode = '43') {
   const lines = hexLines(resp).filter((l) => /^[0-9A-F:]+$/.test(l));
   let data = '';
   const multi = lines.some((l) => /^[0-9A-F]:/.test(l));
   if (multi) {
     // Resposta CAN em vários quadros: "0:430401330302" "1:..."
     data = lines.filter((l) => l.includes(':')).map((l) => l.split(':')[1]).join('');
-    const i = data.indexOf('43');
+    const i = data.indexOf(mode);
     data = i >= 0 ? data.slice(i + 4) : '';
   } else {
     for (const l of lines) {
-      if (!l.startsWith('43')) continue;
+      if (!l.startsWith(mode)) continue;
       data += l.slice(isCan ? 4 : 2); // no CAN vem um byte com a quantidade
     }
   }
@@ -97,6 +97,37 @@ export function parseDtcs(resp, isCan) {
   }
   return [...new Set(codes)];
 }
+
+// Lê respostas em texto do modo 09 (VIN = 02, calibração = 04, nome da ECU = 0A).
+export function parseMode09(resp, pid) {
+  const lines = hexLines(resp);
+  const prefix = '49' + pid;
+  let data = '';
+  if (lines.some((l) => /^[0-9A-F]:/.test(l))) {
+    // CAN com vários quadros: "014" "0:490201..." "1:..." "2:..."
+    data = lines.filter((l) => /^[0-9A-F]:/.test(l)).map((l) => l.slice(2)).join('');
+    const i = data.indexOf(prefix);
+    if (i < 0) return null;
+    data = data.slice(i + prefix.length + 2); // pula a quantidade de itens
+  } else {
+    const ls = lines.filter((l) => l.startsWith(prefix));
+    if (!ls.length) return null;
+    // CAN quadro único (byte de quantidade) ou protocolos antigos (byte de sequência por linha)
+    data = ls.map((l) => l.slice(prefix.length + 2)).join('');
+  }
+  let text = '';
+  for (let i = 0; i + 2 <= data.length; i += 2) {
+    const c = parseInt(data.substr(i, 2), 16);
+    text += c >= 0x20 && c < 0x7f ? String.fromCharCode(c) : ' ';
+  }
+  text = text.replace(/\s+/g, ' ').trim();
+  return text || null;
+}
+
+const PROTOCOLS = {
+  1: 'SAE J1850 PWM', 2: 'SAE J1850 VPW', 3: 'ISO 9141-2', 4: 'ISO 14230 KWP (lento)', 5: 'ISO 14230 KWP (rápido)',
+  6: 'CAN 11 bits 500k', 7: 'CAN 29 bits 500k', 8: 'CAN 11 bits 250k', 9: 'CAN 29 bits 250k', A: 'SAE J1939', B: 'CAN (usuário 1)', C: 'CAN (usuário 2)',
+};
 
 export class Elm327 {
   constructor(log = () => {}) {
@@ -157,6 +188,7 @@ export class Elm327 {
     const dp = await this.send('ATDPN');
     const proto = dp.replace(/[^0-9A-F]/gi, '').slice(-1).toUpperCase();
     this.isCan = '6789ABC'.includes(proto);
+    this.protocol = PROTOCOLS[proto] || `Protocolo ${proto}`;
     this.log(`ELM: ${id} | protocolo ${proto}${this.isCan ? ' (CAN)' : ''}`);
     return id;
   }
