@@ -7,7 +7,7 @@ const WMI = {
   '9BW': 'Volkswagen (Brasil)', '9BG': 'Chevrolet (Brasil)', '9BD': 'Fiat (Brasil)', '9BF': 'Ford (Brasil)',
   '93H': 'Honda (Brasil)', '9BR': 'Toyota (Brasil)', '93Y': 'Renault (Brasil)', '93X': 'Mitsubishi (Brasil)',
   '9BH': 'Hyundai (Brasil)', '9BM': 'Mercedes-Benz (Brasil)', '936': 'Peugeot (Brasil)', '935': 'Citroën (Brasil)',
-  '94D': 'Nissan (Brasil)', '93U': 'Audi (Brasil)', '988': 'Jeep (Brasil)', '98M': 'BMW (Brasil)',
+  '94D': 'Nissan (Brasil)', '93U': 'Audi (Brasil)', '988': 'Stellantis Goiana (Jeep, RAM, Fiat Toro)', '98M': 'BMW (Brasil)',
   '8AJ': 'Toyota (Argentina)', '8AP': 'Fiat (Argentina)', '8AF': 'Ford (Argentina)', '8AD': 'Peugeot (Argentina)',
   '8AW': 'Volkswagen (Argentina)', '8AG': 'Chevrolet (Argentina)', '8A1': 'Renault (Argentina)', '8AC': 'Mercedes-Benz (Argentina)',
   JMB: 'Mitsubishi (Japão)', JMY: 'Mitsubishi (Japão)', JA3: 'Mitsubishi (Japão)', JA4: 'Mitsubishi (Japão)',
