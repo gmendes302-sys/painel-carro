@@ -169,11 +169,18 @@ function checkAlerts() {
 }
 
 // ---------- cabeçalho do veículo ----------
+// Chassi: o lido do carro tem prioridade; o digitado só é usado se o carro não informar.
+function currentVin() {
+  if (state.vehicle.vin) return { vin: state.vehicle.vin, manual: false };
+  const m = (state.manual.vin || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return m ? { vin: m, manual: true } : { vin: null, manual: false };
+}
+
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 function vehicleSummary() {
   const v = state.vehicle, m = state.manual;
-  const dec = decodeVin(v.vin) || {};
+  const dec = decodeVin(currentVin().vin) || {};
   return {
     title: m.modelo || dec.maker || 'Seu carro',
     maker: dec.maker,
@@ -191,7 +198,8 @@ function renderVehicle() {
 
   const chips = [];
   const chip = (label, value, cls = '') => chips.push(`<div class="chip ${cls}"><b>${label}</b>${esc(value)}</div>`);
-  if (v.vin) chip('Chassi (VIN)', v.vin, 'mono');
+  const cv = currentVin();
+  if (cv.vin) chip(cv.manual ? 'Chassi (digitado)' : 'Chassi (lido do carro)', cv.vin, 'mono');
   if (m.motor) chip('Motor', m.motor);
   if (m.numMotor) chip('Nº do motor', m.numMotor, 'mono');
   if (v.fuelType) chip('Combustível', v.fuelType);
@@ -213,7 +221,9 @@ function renderVehicle() {
 }
 
 $('#vh-fields').innerHTML = MANUAL_FIELDS.map(
-  (f) => `<label class="field">${f.label}<input name="${f.key}" placeholder="${esc(f.placeholder)}" autocomplete="off"></label>`
+  (f) => `<label class="field">${f.label}<input name="${f.key}" placeholder="${esc(f.placeholder)}" autocomplete="off"${
+    f.key === 'vin' ? ' maxlength="17" autocapitalize="characters" spellcheck="false" style="font-family:ui-monospace,monospace"' : ''
+  }></label>`
 ).join('');
 $('#btn-vh-edit').addEventListener('click', () => {
   for (const f of MANUAL_FIELDS) $('#vh-form').elements[f.key].value = state.manual[f.key] || '';
@@ -223,8 +233,12 @@ $('#vh-dialog').addEventListener('close', () => {
   if ($('#vh-dialog').returnValue !== 'save') return;
   const data = {};
   for (const f of MANUAL_FIELDS) {
-    const val = $('#vh-form').elements[f.key].value.trim();
+    let val = $('#vh-form').elements[f.key].value.trim();
+    if (f.key === 'vin') val = val.toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (val) data[f.key] = val;
+  }
+  if (data.vin && data.vin.length !== 17) {
+    alert(`O chassi tem ${data.vin.length} caracteres; o normal são 17. Confira no documento do carro.`);
   }
   state.manual = data;
   saveManual(data);
@@ -365,7 +379,7 @@ function buildDiagnosisPrompt() {
     m.motor ? `Motor: ${m.motor}` : null,
     v.fuelType ? `Combustível: ${v.fuelType}` : null,
     m.km ? `Quilometragem: ${m.km} km` : null,
-    v.vin ? `Chassi (VIN): ${v.vin}` : null,
+    currentVin().vin ? `Chassi (VIN): ${currentVin().vin}` : null,
   ].filter(Boolean);
   const { stored, pending } = state.dtcs;
   const val = state.values;

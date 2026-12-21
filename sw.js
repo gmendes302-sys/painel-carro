@@ -1,5 +1,5 @@
 // Funciona offline: busca na rede primeiro e usa o cache quando não houver internet.
-const CACHE = 'painel-v2';
+const CACHE = 'painel-v3';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'obd.js', 'bm2.js', 'sim.js', 'manifest.webmanifest', 'icon.svg', 'vehicle.js'];
 
 self.addEventListener('install', (e) => {

@@ -112,6 +112,7 @@ export const MANUAL_FIELDS = [
   { key: 'modelo', label: 'Modelo', placeholder: 'Ex.: Pajero Full 3.2 DI-D' },
   { key: 'ano', label: 'Ano/modelo', placeholder: 'Ex.: 2015/2016' },
   { key: 'motor', label: 'Motor', placeholder: 'Ex.: 4M41 3.2 diesel' },
+  { key: 'vin', label: 'Chassi (VIN) — só se o carro não informar', placeholder: '17 caracteres, como no documento' },
   { key: 'numMotor', label: 'Nº do motor', placeholder: 'Gravado no bloco / documento' },
   { key: 'placa', label: 'Placa', placeholder: 'Ex.: ABC1D23' },
   { key: 'km', label: 'Quilometragem', placeholder: 'Ex.: 182000' },
