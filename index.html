@@ -27,6 +27,7 @@
     <button data-tab="falhas">Falhas</button>
     <button data-tab="desempenho">Desempenho</button>
     <button data-tab="historico">Histórico</button>
+    <button data-tab="manutencao">Manutenção</button>
   </nav>
 
   <main>
@@ -143,6 +144,41 @@
       </div>
     </section>
 
+    <section id="tab-manutencao" class="tab">
+      <div class="card">
+        <div class="vh-top">
+          <div><div class="label">Quilometragem atual</div><div class="value"><span id="mt-km">--</span><small> km</small></div><div class="sub" id="mt-km-src"></div></div>
+          <button id="btn-mt-km" class="ghost small">Atualizar</button>
+        </div>
+      </div>
+
+      <div class="card" id="mt-report-card">
+        <div class="label">Relatório mensal com o Claude</div>
+        <p class="sub" id="mt-report-info">Junta os últimos 30 dias (viagens, tendências, falhas, levantamento, desempenho e manutenção) e pede ao Claude uma análise do que merece atenção.</p>
+        <div class="row">
+          <button id="btn-report">Gerar e analisar com o Claude</button>
+          <button id="btn-report-dl" class="ghost">Baixar texto</button>
+        </div>
+        <p class="sub" id="mt-report-status"></p>
+      </div>
+
+      <div class="card">
+        <div class="vh-top"><div class="label">Plano de manutenção</div><span class="badge" id="mt-source"></span></div>
+        <p class="sub" id="mt-source-hint"></p>
+        <div id="mt-items" class="mt-items"></div>
+        <div class="row">
+          <button id="btn-mt-claude">Pedir plano oficial ao Claude</button>
+          <button id="btn-mt-paste" class="ghost">Colar plano do Claude</button>
+          <button id="btn-mt-add" class="ghost">+ Item</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="label">Serviços registrados</div>
+        <div id="mt-log" class="runs"></div>
+      </div>
+    </section>
+
     <section id="tab-conexoes" class="tab">
       <h2 class="page-title">Conexões e configurações</h2>
       <p class="hint warn" id="bt-missing" hidden>Este navegador não tem Bluetooth Web. Use o <b>Chrome no Android</b>.</p>
@@ -204,6 +240,40 @@
       <div class="row end">
         <button value="cancel" class="ghost" formnovalidate>Cancelar</button>
         <button value="save" id="vh-save">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="mt-dialog">
+    <form method="dialog" id="mt-form">
+      <h2 id="mt-dialog-title">Item de manutenção</h2>
+      <label class="field">Nome<input name="name" required></label>
+      <div class="two">
+        <label class="field">A cada (km)<input name="km" type="number" inputmode="numeric" min="0" step="500" placeholder="vazio = só por tempo"></label>
+        <label class="field">Ou a cada (meses)<input name="months" type="number" inputmode="numeric" min="0" placeholder="vazio = só por km"></label>
+      </div>
+      <div class="two">
+        <label class="field">Última vez (km)<input name="lastKm" type="number" inputmode="numeric" min="0"></label>
+        <label class="field">Última vez (data)<input name="lastDate" type="date"></label>
+      </div>
+      <label class="field">Observações<input name="notes"></label>
+      <div class="row end">
+        <button value="delete" class="danger" id="mt-del" formnovalidate>Apagar</button>
+        <span style="flex:1"></span>
+        <button value="cancel" class="ghost" formnovalidate>Cancelar</button>
+        <button value="save">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="mt-paste-dialog">
+    <form method="dialog">
+      <h2>Colar plano do Claude</h2>
+      <p class="sub">Copie a resposta do Claude (pode ser a resposta inteira) e cole aqui. O app pega a lista do final e mantém o histórico dos itens que você já registrou.</p>
+      <label class="field"><textarea id="mt-paste-text" rows="8" placeholder='[{"nome": "Óleo do motor e filtro", "km": 10000, "meses": 12}]'></textarea></label>
+      <div class="row end">
+        <button value="cancel" class="ghost" formnovalidate>Cancelar</button>
+        <button value="import">Importar</button>
       </div>
     </form>
   </dialog>

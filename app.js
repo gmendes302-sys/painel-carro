@@ -4,6 +4,8 @@ import { SimElm, SimBattery, SimTrack } from './sim.js';
 import { PerfSession, SEGMENTS, loadRuns, saveRuns, drawCurveChart } from './perf.js';
 import { runSurvey, HIGHLIGHTS, PID_NAMES } from './survey.js';
 import { TripRecorder, loadTrips, saveTrips, TRENDS } from './trips.js';
+import { loadPlan, savePlan, itemStatus, markDone, importPlan, buildPlanPrompt } from './maint.js';
+import { buildMonthlyReport } from './report.js';
 import { readVehicleInfo, decodeVin, MANUAL_FIELDS, loadManual, saveManual } from './vehicle.js';
 
 const $ = (s) => document.querySelector(s);
@@ -28,6 +30,8 @@ const state = {
   trips: loadTrips(),
   surveying: false,
   survey: JSON.parse(localStorage.getItem('painel-carro:levantamento') || 'null'),
+  plan: loadPlan(),
+  dtcLog: JSON.parse(localStorage.getItem('painel-carro:falhas') || '[]'),
 };
 
 // ---------- utilidades ----------
@@ -124,6 +128,7 @@ function redrawAll() {
   drawBatChart();
   renderCompare();
   renderTrends();
+  renderMaint();
 }
 
 // ---------- bateria ----------
@@ -186,6 +191,8 @@ function checkAlerts() {
     if (cls === 'bad' && Date.now() - state.batBadSince > 30000) a.push(['bad', `Bateria: ${msg} (${fmt(state.batVoltage, 2)} V)`]);
   }
   if (v.fuel != null && v.fuel < 10) a.push(['warn', `Combustível na reserva: ${fmt(v.fuel)}%`]);
+  const due = maintDue();
+  if (due.length) a.push(['warn', `Manutenção vencida: ${due.map((x) => x.name).join(', ')}`]);
   $('#alerts').innerHTML = a.map(([c, m]) => `<div class="alert ${c === 'warn' ? 'warn' : ''}">${m}</div>`).join('');
 }
 
@@ -224,7 +231,8 @@ function renderVehicle() {
   if (m.motor) chip('Motor', m.motor);
   if (m.numMotor) chip('Nº do motor', m.numMotor, 'mono');
   if (v.fuelType) chip('Combustível', v.fuelType);
-  if (m.km) chip('Km', Number(m.km).toLocaleString('pt-BR'));
+  const ck = currentKm();
+  if (ck.km != null) chip(ck.src.startsWith('hodômetro') ? 'Km (hodômetro)' : 'Km', Math.round(ck.km).toLocaleString('pt-BR'));
   if (v.mil != null) chip('Luz de injeção', v.mil ? `Acesa · ${v.dtcCount} código(s)` : 'Apagada', v.mil ? 'bad' : 'ok');
   if (state.obd?.protocol) chip('Protocolo', state.obd.protocol);
   $('#vh-chips').innerHTML = chips.join('');
@@ -261,9 +269,12 @@ $('#vh-dialog').addEventListener('close', () => {
   if (data.vin && data.vin.length !== 17) {
     alert(`O chassi tem ${data.vin.length} caracteres; o normal são 17. Confira no documento do carro.`);
   }
+  if (data.km !== state.manual.km) data.kmDate = new Date().toISOString();
+  else if (state.manual.kmDate) data.kmDate = state.manual.kmDate;
   state.manual = data;
   saveManual(data);
   renderVehicle();
+  renderMaint();
 });
 
 // ---------- OBD ----------
@@ -297,8 +308,13 @@ async function startObd(obd) {
   $('#dtc-hint').hidden = true;
   obd.elmId = id;
   state.vehicle = await readVehicleInfo(obd, state.supported);
+  state.vehicleDemo = obd instanceof SimElm;
   log(`Veículo: ${JSON.stringify(state.vehicle)}`);
+  if (state.vehicle.odometer && !(obd instanceof SimElm)) {
+    localStorage.setItem('painel-carro:odometro', JSON.stringify({ km: state.vehicle.odometer, date: new Date().toISOString() }));
+  }
   renderVehicle();
+  renderMaint();
   keepAwake();
   pollLoop();
 }
@@ -390,6 +406,10 @@ $('#btn-dtc').addEventListener('click', async () => {
       log(`Códigos pendentes indisponíveis: ${e.message}`);
     }
     state.dtcs = { stored, pending };
+    if (!(state.obd instanceof SimElm)) {
+      state.dtcLog = [...state.dtcLog, { date: new Date().toISOString(), stored, pending }].slice(-100);
+      localStorage.setItem('painel-carro:falhas', JSON.stringify(state.dtcLog));
+    }
     const item = (c, p) => `<li><span><span class="code">${c}</span>${p ? '<span class="pend">pendente</span>' : ''}</span>
       <a href="https://www.google.com/search?q=${c}+c%C3%B3digo+de+falha" target="_blank" rel="noopener">pesquisar</a></li>`;
     ul.innerHTML =
@@ -840,6 +860,203 @@ $('#btn-trips-clear').addEventListener('click', () => {
 });
 
 renderTrips();
+
+// ---------- manutenção ----------
+// Km atual: hodômetro do carro (PID A6) ou km digitado, somando as viagens gravadas depois.
+function currentKm() {
+  const tripsSince = (iso) => state.trips.filter((t) => !t.demo && t.start > iso).reduce((a, t) => a + t.km, 0);
+  // hodômetro da demonstração só vale enquanto ela está conectada
+  if (state.vehicle.odometer && (state.obd || !state.vehicleDemo)) return { km: state.vehicle.odometer, src: 'hodômetro do carro' };
+  const odo = JSON.parse(localStorage.getItem('painel-carro:odometro') || 'null');
+  if (odo) {
+    const extra = tripsSince(odo.date);
+    return { km: odo.km + extra, src: extra > 0.5 ? 'hodômetro do carro + viagens gravadas' : 'hodômetro do carro' };
+  }
+  const base = Number(String(state.manual.km || '').replace(/\D/g, ''));
+  if (base) {
+    const extra = tripsSince(state.manual.kmDate || '0');
+    return { km: base + extra, src: extra > 0.5 ? 'digitado + viagens gravadas' : 'digitado' };
+  }
+  return { km: null, src: null };
+}
+
+function maintDue() {
+  const { km } = currentKm();
+  return state.plan.items.filter((it) => itemStatus(it, km).level === 'due');
+}
+
+function persistPlan() {
+  savePlan(state.plan);
+  renderMaint();
+  checkAlerts();
+}
+
+const LEVEL = { due: ['Vencido', 'due'], soon: ['Próximo', 'soon'], ok: ['Em dia', 'ok'], unknown: ['Sem registro', ''] };
+const kmTxt = (x) => Math.round(x).toLocaleString('pt-BR');
+
+function renderMaint() {
+  if (!$('#mt-items')) return;
+  const { km, src } = currentKm();
+  $('#mt-km').textContent = km != null ? kmTxt(km) : '--';
+  $('#mt-km-src').textContent = km != null ? `Fonte: ${src}` : 'Toque em Atualizar e digite o km do painel.';
+  const plan = state.plan;
+  $('#mt-source').textContent = plan.source === 'Claude' ? 'Plano pesquisado pelo Claude' : 'Sugestão genérica';
+  $('#mt-source').className = 'badge ' + (plan.source === 'Claude' ? 'ok' : 'soon');
+  $('#mt-source-hint').textContent = plan.source === 'Claude'
+    ? `Importado em ${new Date(plan.importedAt).toLocaleDateString('pt-BR')}. Confira com o manual na próxima revisão.`
+    : 'Estes intervalos são só um ponto de partida. Toque em "Pedir plano oficial ao Claude" para trocar pelo plano da montadora.';
+  const rank = { due: 0, soon: 1, unknown: 2, ok: 3 };
+  const items = plan.items.map((it) => ({ it, st: itemStatus(it, km) })).sort((a, b) => rank[a.st.level] - rank[b.st.level] || (b.st.pct ?? 0) - (a.st.pct ?? 0));
+  $('#mt-items').innerHTML = items.map(({ it, st }) => {
+    const every = [it.km && `${kmTxt(it.km)} km`, it.months && `${it.months} meses`].filter(Boolean).join(' ou ');
+    const last = it.lastDate ? `Última: ${new Date(it.lastDate + 'T12:00').toLocaleDateString('pt-BR')}${it.lastKm != null ? ` aos ${kmTxt(it.lastKm)} km` : ''}` : 'Nunca registrado: toque em Feito ou Editar';
+    const left = [
+      st.kmLeft != null && (st.kmLeft >= 0 ? `faltam ${kmTxt(st.kmLeft)} km` : `passou ${kmTxt(-st.kmLeft)} km`),
+      st.daysLeft != null && (st.daysLeft >= 0 ? `${st.daysLeft} dias` : `atrasado ${-st.daysLeft} dias`),
+    ].filter(Boolean).join(' · ');
+    const [lbl, cls] = LEVEL[st.level];
+    return `<div class="mt ${cls}" data-id="${it.id}">
+      <div class="top"><div><div class="name">${esc(it.name)}</div><div class="meta">A cada ${every || '?'}${it.notes ? ' · ' + esc(it.notes) : ''}</div></div>
+        <div class="acts"><button data-act="done">Feito</button><button class="ghost" data-act="edit">Editar</button></div></div>
+      ${st.pct != null ? `<div class="bar"><i style="width:${Math.min(100, Math.round(st.pct * 100))}%"></i></div>` : ''}
+      <div class="meta"><span class="badge ${cls}">${lbl}</span> ${left ? left + ' · ' : ''}${last}</div>
+    </div>`;
+  }).join('');
+  const lg = [...(plan.log || [])].reverse().slice(0, 30);
+  $('#mt-log').innerHTML = lg.length
+    ? lg.map((x) => `<div class="run" style="grid-template-columns:1fr"><div><div class="name">${esc(x.name)}</div><div class="meta">${new Date(x.date + 'T12:00').toLocaleDateString('pt-BR')}${x.km != null ? ` · ${kmTxt(x.km)} km` : ''}</div></div></div>`).join('')
+    : '<p class="sub">Nenhum serviço registrado ainda.</p>';
+  renderReportInfo();
+}
+
+$('#btn-mt-km').addEventListener('click', () => {
+  const cur = currentKm().km;
+  const v = prompt('Km atual do painel do carro:', cur != null ? Math.round(cur) : '');
+  const num = Number(String(v || '').replace(/\D/g, ''));
+  if (!num) return;
+  state.manual = { ...state.manual, km: String(num), kmDate: new Date().toISOString() };
+  saveManual(state.manual);
+  localStorage.removeItem('painel-carro:odometro'); // o km digitado passa a valer
+  renderVehicle();
+  persistPlan();
+});
+
+let editingId = null;
+function openItem(it) {
+  editingId = it?.id || null;
+  const f = $('#mt-form').elements;
+  f.name.value = it?.name || '';
+  f.km.value = it?.km ?? '';
+  f.months.value = it?.months ?? '';
+  f.lastKm.value = it?.lastKm ?? '';
+  f.lastDate.value = it?.lastDate ?? '';
+  f.notes.value = it?.notes || '';
+  $('#mt-del').hidden = !it;
+  $('#mt-dialog-title').textContent = it ? 'Editar item' : 'Novo item de manutenção';
+  $('#mt-dialog').showModal();
+}
+$('#mt-dialog').addEventListener('close', () => {
+  const rv = $('#mt-dialog').returnValue;
+  if (rv === 'delete' && editingId) {
+    if (!confirm('Apagar este item do plano?')) return;
+    state.plan.items = state.plan.items.filter((x) => x.id !== editingId);
+  } else if (rv === 'save') {
+    const f = $('#mt-form').elements;
+    const num = (x) => (x.value === '' ? null : Number(x.value));
+    const data = { name: f.name.value.trim(), km: num(f.km), months: num(f.months), lastKm: num(f.lastKm), lastDate: f.lastDate.value || null, notes: f.notes.value.trim() };
+    if (!data.name) return;
+    const it = state.plan.items.find((x) => x.id === editingId);
+    if (it) Object.assign(it, data);
+    else state.plan.items.push({ id: 'm' + Date.now().toString(36), ...data });
+  } else return;
+  persistPlan();
+});
+
+$('#mt-items').addEventListener('click', (e) => {
+  const el = e.target.closest('.mt');
+  const act = e.target.dataset.act;
+  if (!el || !act) return;
+  const it = state.plan.items.find((x) => x.id === el.dataset.id);
+  if (act === 'edit') return openItem(it);
+  const cur = currentKm().km;
+  const v = prompt(`Registrar "${it.name}" feito hoje.\nKm em que foi feito:`, cur != null ? Math.round(cur) : '');
+  if (v === null) return;
+  const num = Number(String(v).replace(/\D/g, ''));
+  markDone(state.plan, it.id, num || null);
+  persistPlan();
+});
+$('#btn-mt-add').addEventListener('click', () => openItem(null));
+
+function carDescription() {
+  const m = state.manual, sum = vehicleSummary();
+  return [m.modelo || sum.maker || 'carro', m.motor, m.ano || sum.year, state.vehicle.fuelType].filter(Boolean).join(', ');
+}
+
+async function openClaude(prompt, infoEl) {
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(prompt);
+    copied = true;
+  } catch {}
+  // textos longos não cabem no endereço: abre o Claude vazio para colar
+  const url = prompt.length < 6000 ? 'https://claude.ai/new?q=' + encodeURIComponent(prompt) : 'https://claude.ai/new';
+  if (infoEl) {
+    infoEl.textContent = prompt.length < 6000
+      ? copied ? 'Pedido copiado. Se o texto não aparecer no Claude, é só colar.' : 'Abrindo o Claude...'
+      : copied ? 'Pedido copiado. Cole na conversa que abriu no Claude.' : 'Não consegui copiar: use "Baixar texto" e cole no Claude.';
+  }
+  window.open(url, '_blank', 'noopener');
+}
+
+$('#btn-mt-claude').addEventListener('click', () => {
+  if (!state.manual.modelo) alert('Dica: cadastre o modelo e o motor no cartão do carro (Painel → Editar) para o Claude achar o plano certo.');
+  openClaude(buildPlanPrompt(carDescription()), $('#mt-source-hint'));
+});
+$('#btn-mt-paste').addEventListener('click', () => {
+  $('#mt-paste-text').value = '';
+  $('#mt-paste-dialog').showModal();
+});
+$('#mt-paste-dialog').addEventListener('close', () => {
+  if ($('#mt-paste-dialog').returnValue !== 'import') return;
+  try {
+    state.plan = importPlan(state.plan, $('#mt-paste-text').value);
+    persistPlan();
+    alert(`Plano importado: ${state.plan.items.length} itens.`);
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+// ---------- relatório mensal ----------
+function monthlyReport() {
+  const { km, src } = currentKm();
+  return buildMonthlyReport({
+    car: carDescription() + (state.vehicle.vin ? ` · chassi ${state.vehicle.vin}` : ''),
+    km, kmSource: src, trips: state.trips, runs: state.runs, survey: state.survey, dtcLog: state.dtcLog, plan: state.plan,
+  });
+}
+
+function renderReportInfo() {
+  const last = localStorage.getItem('painel-carro:ultimo-relatorio');
+  const days = last ? Math.floor((Date.now() - new Date(last).getTime()) / 86400000) : null;
+  const realTrips = state.trips.filter((t) => !t.demo).length;
+  const due = realTrips >= 5 && (days == null || days >= 30);
+  $('#mt-report-card').classList.toggle('reminder', due);
+  $('#mt-report-status').textContent = due
+    ? `Está na hora do relatório mensal${days != null ? ` (último há ${days} dias)` : ''}.`
+    : last ? `Último relatório: ${new Date(last).toLocaleDateString('pt-BR')}.` : '';
+}
+
+$('#btn-report').addEventListener('click', () => {
+  localStorage.setItem('painel-carro:ultimo-relatorio', new Date().toISOString());
+  openClaude(monthlyReport(), $('#mt-report-status'));
+  setTimeout(renderReportInfo, 4000);
+});
+$('#btn-report-dl').addEventListener('click', () => {
+  download(`relatorio-${new Date().toISOString().slice(0, 10)}.txt`, monthlyReport(), 'text/plain');
+});
+
+renderMaint();
 
 // ---------- gravação ----------
 setInterval(() => {

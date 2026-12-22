@@ -5,6 +5,8 @@ import { decodeVin } from '../vehicle.js';
 import { PerfSession } from '../perf.js';
 import { parseEcus, decodeReadiness, parseMode06 } from '../survey.js';
 import { TripRecorder } from '../trips.js';
+import { itemStatus, markDone, importPlan } from '../maint.js';
+import { buildMonthlyReport } from '../report.js';
 import { decodePacket, aesEncryptNoPad } from '../bm2.js';
 
 const P = (k) => PIDS.find((p) => p.key === k);
@@ -106,5 +108,37 @@ assert.ok(mis[0].margin > 95, 'falha de combustão baixa é boa (só limite máx
   for (let i = 0; i < 30; i++) tr.tick({ rpm: 900, speed: 0 }, {}, i);
   tr.end();
   assert.equal(saved, null, 'viagem curta não é salva');
+}
+
+// Manutenção: situação por km e por tempo
+{
+  const now = new Date('2026-12-22T12:00:00Z').getTime();
+  const oil = { id: 'a', name: 'Óleo', km: 10000, months: 12, lastKm: 150000, lastDate: '2026-06-01' };
+  assert.equal(itemStatus(oil, 155000, now).level, 'ok');
+  assert.equal(itemStatus(oil, 159200, now).level, 'soon');
+  assert.equal(itemStatus(oil, 160100, now).level, 'due');
+  assert.equal(itemStatus({ ...oil, lastDate: '2025-12-01' }, 151000, now).level, 'due'); // venceu pelo tempo
+  assert.equal(itemStatus({ ...oil, lastKm: null, lastDate: null }, 151000, now).level, 'unknown');
+  const plan = { source: 'sugestão', items: [oil], log: [] };
+  markDone(plan, 'a', 161000, new Date('2026-12-22'));
+  assert.equal(oil.lastKm, 161000);
+  assert.equal(plan.log.length, 1);
+  // importação: pega o JSON do fim da resposta e mantém o histórico do item com o mesmo nome
+  const resp = 'Segundo o manual...\n```json\n[{"nome":"óleo","km":12000,"meses":12,"obs":"5W30"},{"nome":"Fluido de freio","km":null,"meses":24}]\n```';
+  const np = importPlan(plan, resp);
+  assert.equal(np.source, 'Claude');
+  assert.equal(np.items.length, 2);
+  assert.equal(np.items[0].km, 12000);
+  assert.equal(np.items[0].lastKm, 161000);
+  assert.throws(() => importPlan(plan, 'sem lista aqui'));
+  // relatório
+  const rep = buildMonthlyReport({ car: 'Picape teste', km: 161500, kmSource: 'digitado', trips: [
+    { start: new Date(now - 2 * 86400000).toISOString(), km: 3, minutes: 10, idlePct: 30, avgSpeed: 25, maxBoostFull: 1.2 },
+    { start: new Date(now - 5 * 86400000).toISOString(), km: 40, minutes: 45, idlePct: 10, avgSpeed: 60, maxBoostFull: 1.3 },
+  ], runs: [], survey: null, dtcLog: [{ date: new Date(now - 86400000).toISOString(), stored: ['P0401'], pending: [] }], plan: np, now });
+  assert.ok(rep.includes('2 viagens, 43 km'));
+  assert.ok(rep.includes('Viagens curtas (menos de 5 km): 1 de 2'));
+  assert.ok(rep.includes('P0401'));
+  assert.ok(rep.includes('Fluido de freio'));
 }
 console.log('Todos os testes passaram');

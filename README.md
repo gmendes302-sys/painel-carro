@@ -13,6 +13,9 @@ App web (PWA) para Android que lê, em tempo real:
 - **Levantamento do carro** (⚙ → Conexões): pergunta à central tudo o que ela informa (dados em tempo real, centrais que respondem, monitores de emissão, testes internos do modo 06 com a folga até o limite, freeze frame) e gera um relatório JSON. Só leitura.
 - **Histórico de viagens**: cada viagem vira um resumo (km, tempo, aquecimento, temperatura máxima, tensão, turbo em carga plena) e a aba Histórico mostra as tendências e o que cada uma pode indicar.
 
+- **Manutenção**: plano por km e por tempo com situação de cada item (em dia, próximo, vencido), registro de serviços e alerta de vencidos. O km vem do hodômetro do carro (PID A6), quando ele informa, ou do km digitado somado às viagens gravadas. Um botão pede ao Claude o plano oficial da montadora, e a resposta é colada no app.
+- **Relatório mensal com o Claude**: junta 30 dias de viagens, tendências, falhas lidas, levantamento, desempenho e manutenção num pedido de análise preventiva.
+
 Também mostra alertas (superaquecimento, bateria fraca, alternador), mantém a tela ligada e exporta a sessão em CSV.
 
 ## Como usar
@@ -46,6 +49,8 @@ node test/unit.mjs            # testes de decodificação
 | `perf.js` | Cronômetro, estimativa de potência, curvas e gráfico do modo desempenho |
 | `survey.js` | Levantamento do carro (modos 01, 02, 06 e 09) |
 | `trips.js` | Gravação e tendências das viagens |
+| `maint.js` | Plano de manutenção, situação dos itens e importação do plano do Claude |
+| `report.js` | Relatório mensal para análise do Claude |
 | `app.js` | Interface, alertas, gravação, diagnóstico com o Claude |
 
 ## Próximos passos

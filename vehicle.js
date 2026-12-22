@@ -102,6 +102,12 @@ export async function readVehicleInfo(obd, supported) {
     const b = await mode01Bytes(obd, '31', 2);
     if (b) info.kmSinceClear = b[0] * 256 + b[1];
   }
+  // Hodômetro (PID A6, carros recentes). Fica fora da faixa de PIDs detectada no início, então pergunta direto.
+  const odo = await mode01Bytes(obd, 'A6', 4);
+  if (odo) {
+    const km = (((odo[0] << 24) >>> 0) + (odo[1] << 16) + (odo[2] << 8) + odo[3]) / 10;
+    if (km > 0 && km < 2e6) info.odometer = Math.round(km);
+  }
   for (const k of Object.keys(info)) if (info[k] == null) delete info[k];
   return info;
 }
