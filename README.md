@@ -8,6 +8,8 @@ App web (PWA) para Android que lê, em tempo real:
 - **Dados do carro** no topo do painel: chassi (VIN) com fabricante e ano, combustível, luz de injeção, protocolo, calibração e central. Modelo, motor, nº do motor, placa e km são digitados pelo dono (o OBD2 não informa) e ficam salvos só no celular.
 - **Diagnóstico com o Claude**: monta um pedido com o carro, os códigos, os sintomas e as leituras atuais e abre o Claude para pesquisar relatos de donos do mesmo modelo e o que resolveu na prática.
 
+- **Modo desempenho**: cronometra 0–100, 60–100 e 80–120 km/h sozinho, estima a potência pela aceleração e pelo peso, registra torque, turbo e pressão do rail informados pela central e compara duas medições (por exemplo, antes e depois de um remap) com curvas de potência e torque por rotação.
+
 Também mostra alertas (superaquecimento, bateria fraca, alternador), mantém a tela ligada e exporta a sessão em CSV.
 
 ## Como usar
@@ -38,6 +40,7 @@ node test/unit.mjs            # testes de decodificação
 | `bm2.js` | Leitura e decifragem do monitor de bateria BM200 |
 | `sim.js` | Simuladores de carro e bateria (modo demonstração) |
 | `vehicle.js` | Dados do veículo (VIN, modo 09) e cadastro manual |
+| `perf.js` | Cronômetro, estimativa de potência, curvas e gráfico do modo desempenho |
 | `app.js` | Interface, alertas, gravação, diagnóstico com o Claude |
 
 ## Próximos passos

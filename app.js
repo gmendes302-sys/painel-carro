@@ -1,6 +1,7 @@
 import { Elm327, PIDS, parseSupported, decodePid, parseDtcs } from './obd.js';
 import { BatteryMonitor } from './bm2.js';
-import { SimElm, SimBattery } from './sim.js';
+import { SimElm, SimBattery, SimTrack } from './sim.js';
+import { PerfSession, SEGMENTS, loadRuns, saveRuns, drawCurveChart } from './perf.js';
 import { readVehicleInfo, decodeVin, MANUAL_FIELDS, loadManual, saveManual } from './vehicle.js';
 
 const $ = (s) => document.querySelector(s);
@@ -19,6 +20,9 @@ const state = {
   vehicle: {},
   manual: loadManual(),
   dtcs: { stored: [], pending: [] },
+  perf: null,
+  runs: loadRuns(),
+  cmp: [],
 };
 
 // ---------- utilidades ----------
@@ -73,7 +77,7 @@ document.querySelectorAll('.tabs button').forEach((b) =>
 function buildGauges() {
   const grid = $('#gauges');
   grid.innerHTML = '';
-  const list = PIDS.filter((p) => !state.supported || state.supported.has(p.pid));
+  const list = PIDS.filter((p) => p.gauge !== false && (!state.supported || state.supported.has(p.pid)));
   for (const p of list) {
     const card = document.createElement('div');
     card.className = 'card';
@@ -100,12 +104,17 @@ function record(key, value) {
   const p = PIDS.find((x) => x.key === key);
   if (p) updateGauge(p);
   if (key === 'ecuVolt' && !state.bat) updateBattery(value, 'ECU do carro (PID 42)');
+  if (state.perf) {
+    if (key === 'speed') state.perf.addSpeed(performance.now() / 1000, value);
+    else state.perf.setValue(key, value);
+  }
   checkAlerts();
 }
 
 function redrawAll() {
   PIDS.forEach(updateGauge);
   drawBatChart();
+  renderCompare();
 }
 
 // ---------- bateria ----------
@@ -248,7 +257,7 @@ $('#vh-dialog').addEventListener('close', () => {
 // ---------- OBD ----------
 async function detectSupported(obd) {
   const sup = new Set();
-  for (const base of ['00', '20', '40']) {
+  for (const base of ['00', '20', '40', '60']) {
     try {
       const r = await obd.send('01' + base, 8000);
       const s = parseSupported(r, base);
@@ -288,11 +297,27 @@ async function pollLoop() {
   const active = PIDS.filter((p) => !state.supported || state.supported.has(p.pid));
   const fast = active.filter((p) => p.fast);
   const slow = active.filter((p) => !p.fast);
+  const byPid = (id) => active.find((p) => p.pid === id);
+  // No modo desempenho: velocidade duas vezes por ciclo, rotação e um dado de motor por vez.
+  // turbo e torque com frequência; o resto de vez em quando
+  const perfMain = ['0B', '62'].map(byPid).filter(Boolean);
+  const perfRare = ['23', '10', '33', '63'].map(byPid).filter(Boolean);
+  const perfExtra = [...perfMain, ...perfMain, ...perfRare.slice(0, 1)];
+  let rare = 0;
   const fails = {};
   let i = 0;
   while (state.polling && state.obd?.connected) {
-    const batch = [...fast];
-    if (slow.length) batch.push(slow[i++ % slow.length]);
+    let batch;
+    if (state.perf) {
+      batch = [byPid('0D'), byPid('0C'), byPid('0D')].filter(Boolean);
+      if (perfExtra.length) {
+        const k = i++ % (perfMain.length * 2 + (perfRare.length ? 1 : 0));
+        batch.push(k < perfMain.length * 2 ? perfMain[k % perfMain.length] : perfRare[rare++ % perfRare.length]);
+      }
+    } else {
+      batch = [...fast];
+      if (slow.length) batch.push(slow[i++ % slow.length]);
+    }
     for (const p of batch) {
       if (!state.polling || !state.obd?.connected) break;
       if (fails[p.pid] >= 5) continue; // PID que o carro não responde
@@ -466,6 +491,187 @@ $('#btn-demo').addEventListener('click', async () => {
   await startBattery(new SimBattery());
   document.querySelector('.tabs button[data-tab="painel"]').click();
 });
+
+// ---------- modo desempenho ----------
+const pfMass = $('#pf-mass');
+pfMass.value = localStorage.getItem('painel-carro:peso') || 2200;
+pfMass.addEventListener('change', () => localStorage.setItem('painel-carro:peso', pfMass.value));
+const segLabel = (id) => id.replace('-', '–') + ' km/h';
+const fmtS = (x) => (x == null ? '--' : fmt(x, 2) + ' s');
+
+function setPerfArmed(on) {
+  if (on) {
+    if (!state.obd) return alert('Conecte o adaptador OBD2 (ou inicie a demonstração) antes de armar.');
+    state.perf = new PerfSession({
+      mass: Number(pfMass.value) || 2200,
+      refTorque: state.values.refTorque,
+      baro: state.values.baro,
+    });
+    state.perf.onrun = onPerfRun;
+    keepAwake();
+    log('Modo desempenho armado');
+  } else {
+    state.perf?.stop();
+    state.perf = null;
+  }
+  $('#btn-pf-arm').textContent = on ? 'Desarmar' : 'Armar medição';
+  $('#btn-pf-arm').className = on ? 'danger' : '';
+  document.querySelector('.perf-live').classList.toggle('armed', on);
+}
+$('#btn-pf-arm').addEventListener('click', () => setPerfArmed(!state.perf));
+
+function onPerfRun(r) {
+  const run = {
+    id: Date.now(),
+    date: new Date().toISOString(),
+    name: `Medição ${state.runs.length + 1}`,
+    mass: state.perf?.mass,
+    demo: state.obd instanceof SimElm,
+    ...r,
+  };
+  state.runs.push(run);
+  saveRuns(state.runs);
+  state.lastRun = run;
+  const prev = state.cmp.filter((id) => id !== run.id).slice(-1);
+  state.cmp = [...prev, run.id];
+  navigator.vibrate?.(200);
+  log(`Medição salva: ${JSON.stringify(run.results)}`);
+  renderRuns();
+  renderCompare();
+}
+
+// Painel ao vivo (atualiza 10x por segundo).
+setInterval(() => {
+  if (!$('#tab-desempenho').classList.contains('active')) return;
+  const v = state.values;
+  $('#pf-speed').textContent = fmt(v.speed);
+  const extra = [
+    v.rpm != null && `${fmt(v.rpm)} rpm`,
+    v.map != null && `turbo ${fmt((v.map - (v.baro || 101)) / 100, 2)} bar`,
+    v.torquePct != null && `torque ${fmt(v.torquePct)}%`,
+  ].filter(Boolean);
+  $('#pf-extra').textContent = extra.join(' · ') || '\u00a0';
+  const st = state.perf?.status || { running: false };
+  const badge = $('#pf-state');
+  if (!state.perf) [badge.textContent, badge.className] = ['Desligado', 'badge'];
+  else if (st.running) [badge.textContent, badge.className] = ['Medindo', 'badge bad'];
+  else [badge.textContent, badge.className] = ['Armado · aguardando', 'badge ok'];
+  if (st.running && st.elapsed != null) {
+    const lag = performance.now() / 1000 - state.perf.prev.t;
+    $('#pf-timer').textContent = fmtS(st.elapsed + Math.min(lag, 0.5));
+  } else if (!st.running && state.lastRun) {
+    $('#pf-timer').textContent = fmtS(state.lastRun.results['0-100'] ?? Object.values(state.lastRun.results)[0]);
+  }
+  const res = st.running ? st.results : state.lastRun?.results || {};
+  $('#pf-segs').innerHTML = SEGMENTS.map((sg) => {
+    const live = st.running && st.active.includes(sg.id);
+    return `<div class="chip ${live ? 'live' : ''}"><b>${segLabel(sg.id)}</b>${live ? 'medindo…' : fmtS(res[sg.id])}</div>`;
+  }).join('');
+  $('#btn-pf-launch').hidden = !(state.obd instanceof SimElm);
+}, 100);
+
+$('#btn-pf-launch').addEventListener('click', () => {
+  const sim = state.obd;
+  if (!(sim instanceof SimElm)) return;
+  if (!state.perf) setPerfArmed(true);
+  const remap = $('#demo-remap').checked;
+  if (!sim.track || sim.track.phase === 'idle') sim.track = new SimTrack(remap);
+  sim.track.launch();
+});
+
+function renderRuns() {
+  const box = $('#pf-runs');
+  if (!state.runs.length) {
+    box.innerHTML = '<p class="sub">Nenhuma medição ainda.</p>';
+    return;
+  }
+  box.innerHTML = [...state.runs].reverse().map((r) => {
+    const d = new Date(r.date);
+    const p = r.peaks || {};
+    const nums = [
+      ...SEGMENTS.filter((sg) => r.results[sg.id] != null).map((sg) => `${sg.id}: <b>${fmtS(r.results[sg.id])}</b>`),
+      p.cvEst && `~${fmt(p.cvEst.value)} cv nas rodas`,
+      p.cvEcu && `${fmt(p.cvEcu.value)} cv (central)`,
+      p.boost && `turbo ${fmt(p.boost.value, 2)} bar`,
+    ].filter(Boolean).join(' · ');
+    return `<div class="run" data-id="${r.id}">
+      <input type="checkbox" ${state.cmp.includes(r.id) ? 'checked' : ''} aria-label="Comparar">
+      <div><div class="name">${esc(r.name)}${r.demo ? ' <span class="meta">(demonstração)</span>' : ''}</div>
+        <div class="meta">${d.toLocaleDateString('pt-BR')} ${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} · ${r.mass || '?'} kg</div>
+        <div class="nums">${nums}</div></div>
+      <div class="acts"><button class="ghost" data-act="ren">Renomear</button><button class="danger" data-act="del">Apagar</button></div>
+    </div>`;
+  }).join('');
+}
+
+$('#pf-runs').addEventListener('click', (e) => {
+  const el = e.target.closest('.run');
+  if (!el) return;
+  const id = Number(el.dataset.id);
+  const run = state.runs.find((r) => r.id === id);
+  const act = e.target.dataset.act;
+  if (act === 'ren') {
+    const n = prompt('Nome da medição (ex.: Original, Stage 1):', run.name);
+    if (n?.trim()) run.name = n.trim();
+  } else if (act === 'del') {
+    if (!confirm(`Apagar "${run.name}"?`)) return;
+    state.runs = state.runs.filter((r) => r.id !== id);
+    state.cmp = state.cmp.filter((x) => x !== id);
+  } else if (e.target.type === 'checkbox') {
+    state.cmp = e.target.checked ? [...state.cmp.filter((x) => x !== id), id].slice(-2) : state.cmp.filter((x) => x !== id);
+  } else return;
+  saveRuns(state.runs);
+  renderRuns();
+  renderCompare();
+});
+
+const RUN_COLORS = ['#4da3ff', '#f5a142'];
+
+function renderCompare() {
+  const runs = state.cmp.map((id) => state.runs.find((r) => r.id === id)).filter(Boolean);
+  $('#pf-cmp').hidden = runs.length === 0;
+  $('#pf-cmp-hint').hidden = runs.length === 2;
+  if (!runs.length || !$('#tab-desempenho').classList.contains('active')) return;
+  $('#pf-legend').innerHTML = runs.map((r, i) => `<span><i style="background:${RUN_COLORS[i]}"></i>${esc(r.name)}</span>`).join('');
+  const line = (r, key) => r.curve.filter((p) => p[key] != null).map((p) => ({ x: p.rpm, y: p[key] }));
+  const cv = [], nm = [];
+  runs.forEach((r, i) => {
+    cv.push({ points: line(r, 'cvEst'), color: RUN_COLORS[i] });
+    cv.push({ points: line(r, 'cvEcu'), color: RUN_COLORS[i], dash: [6, 5] });
+    const tq = line(r, 'nmEcu');
+    nm.push({ points: tq.length ? tq : line(r, 'nmEst'), color: RUN_COLORS[i] });
+  });
+  drawCurveChart($('#pf-chart-cv'), cv, { unit: 'cv' });
+  drawCurveChart($('#pf-chart-nm'), nm, { unit: 'Nm' });
+
+  // tabela: menor tempo é melhor; maior potência é melhor
+  const rows = [
+    ...SEGMENTS.map((sg) => [segLabel(sg.id), (r) => r.results[sg.id], (x) => fmtS(x), -1]),
+    ['Potência estimada (rodas)', (r) => r.peaks?.cvEst?.value, (x) => (x == null ? '--' : fmt(x) + ' cv'), 1],
+    ['Potência (central)', (r) => r.peaks?.cvEcu?.value, (x) => (x == null ? '--' : fmt(x) + ' cv'), 1],
+    ['Torque (central)', (r) => r.peaks?.nmEcu?.value, (x) => (x == null ? '--' : fmt(x) + ' Nm'), 1],
+    ['Turbo máximo', (r) => r.peaks?.boost?.value, (x) => (x == null ? '--' : fmt(x, 2) + ' bar'), 0],
+    ['Pressão do rail máx.', (r) => r.peaks?.rail?.value, (x) => (x == null ? '--' : fmt(x) + ' bar'), 0],
+  ];
+  const head = `<tr><th></th>${runs.map((r) => `<th>${esc(r.name)}</th>`).join('')}${runs.length === 2 ? '<th>Diferença</th>' : ''}</tr>`;
+  const body = rows.map(([label, get, show, better]) => {
+    const vals = runs.map(get);
+    if (vals.every((x) => x == null)) return '';
+    let diff = '';
+    if (runs.length === 2) {
+      const [a, b] = vals;
+      if (a != null && b != null && a !== 0) {
+        const pct = ((b - a) / Math.abs(a)) * 100;
+        const cls = better === 0 || Math.abs(pct) < 0.5 ? '' : pct * better > 0 ? 'up' : 'down';
+        diff = `<td class="${cls}">${pct > 0 ? '+' : ''}${fmt(pct, 1)}%</td>`;
+      } else diff = '<td>--</td>';
+    }
+    return `<tr><td>${label}</td>${vals.map((x) => `<td>${show(x)}</td>`).join('')}${diff}</tr>`;
+  }).join('');
+  $('#pf-table').innerHTML = head + body;
+}
+
+renderRuns();
 
 // ---------- gravação ----------
 setInterval(() => {

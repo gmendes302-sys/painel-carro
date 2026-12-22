@@ -24,6 +24,7 @@
     <button data-tab="painel" class="active">Painel</button>
     <button data-tab="bateria">Bateria</button>
     <button data-tab="falhas">Falhas</button>
+    <button data-tab="desempenho">Desempenho</button>
     <button data-tab="conexoes">Conexões</button>
   </nav>
 
@@ -83,6 +84,51 @@
       </div>
     </section>
 
+    <section id="tab-desempenho" class="tab">
+      <p class="hint warn">Meça só em local seguro e fechado ao trânsito. Não mexa no celular dirigindo: arme a medição antes de sair, deixe o celular preso no suporte e o app mede sozinho.</p>
+
+      <div class="card perf-live">
+        <div class="vh-top">
+          <div class="label">Modo desempenho</div>
+          <span id="pf-state" class="badge">Desligado</span>
+        </div>
+        <div class="perf-main">
+          <div><div class="perf-speed"><span id="pf-speed">--</span><small> km/h</small></div><div class="sub" id="pf-extra">&nbsp;</div></div>
+          <div class="perf-timer" id="pf-timer">0,00 s</div>
+        </div>
+        <div class="vh-chips" id="pf-segs"></div>
+        <div class="row">
+          <button id="btn-pf-arm">Armar medição</button>
+          <button id="btn-pf-launch" class="ghost" hidden>Simular arrancada</button>
+        </div>
+        <p class="sub">Armado, o app lê só velocidade, rotação, turbo e torque, para medir mais rápido. Para o 0–100, comece parado. Para retomada, acelere fundo abaixo de 60 ou 80 km/h. A medição é salva sozinha quando você alivia o pé.</p>
+      </div>
+
+      <div class="card">
+        <div class="label">Comparação</div>
+        <p class="sub" id="pf-cmp-hint">Faça duas medições (por exemplo, antes e depois de um remap) e marque as duas na lista abaixo.</p>
+        <div id="pf-cmp" hidden>
+          <div class="legend" id="pf-legend"></div>
+          <div class="sub">Potência (linha cheia: estimada pela aceleração, nas rodas · tracejada: informada pela central)</div>
+          <canvas id="pf-chart-cv" class="chart tall"></canvas>
+          <div class="sub">Torque do motor</div>
+          <canvas id="pf-chart-nm" class="chart tall"></canvas>
+          <table class="ref cmp" id="pf-table"></table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="label">Medições salvas</div>
+        <div id="pf-runs" class="runs"></div>
+      </div>
+
+      <div class="card">
+        <div class="label">Peso do carro com ocupantes</div>
+        <label class="field"><input id="pf-mass" type="number" inputmode="numeric" min="500" max="6000" step="10"></label>
+        <p class="sub">Usado para estimar a potência pela aceleração. Use o peso em ordem de marcha do manual e some os ocupantes e a carga. Para comparar antes e depois, mantenha o mesmo peso, o mesmo trecho e condições parecidas.</p>
+      </div>
+    </section>
+
     <section id="tab-conexoes" class="tab">
       <p class="hint warn" id="bt-missing" hidden>Este navegador não tem Bluetooth Web. Use o <b>Chrome no Android</b>.</p>
 
@@ -107,6 +153,7 @@
       <div class="card">
         <div class="label">Modo demonstração</div>
         <p class="sub">Simula um carro andando e o BM200, para testar o app sem hardware.</p>
+        <label class="check"><input type="checkbox" id="demo-remap"> Simular carro com remap (+20% de torque) nas arrancadas</label>
         <div class="row"><button id="btn-demo">Iniciar demonstração</button></div>
       </div>
 

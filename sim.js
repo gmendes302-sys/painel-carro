@@ -24,7 +24,107 @@ function carState(t) {
     map: 30 + throttle * 0.6,
     stft: 2 * Math.sin(t / 1.7),
     ltft: 3.1,
+    rail: 350 + throttle * 6,
+    torquePct: clamp(10 + throttle * 0.6, 0, 100),
+    demandPct: clamp(10 + throttle * 0.65, 0, 100),
+    baro: 101,
+    refTorque: 400,
   };
+}
+
+// Pista de testes: física simples de uma picape diesel 2.0 de 170 cv com câmbio de 9 marchas.
+const GEARS = [4.7, 2.84, 1.91, 1.38, 1.0, 0.81, 0.7, 0.58, 0.48];
+const FINAL = 3.73, WHEEL_R = 0.37, MASS = 2200, EFF = 0.85;
+
+function engineTorque(rpm) {
+  if (rpm < 1000) return 200;
+  if (rpm < 1750) return 200 + (200 * (rpm - 1000)) / 750;
+  if (rpm <= 2500) return 400;
+  return Math.max(250, 400 - ((rpm - 2500) * 82) / 1250);
+}
+
+export class SimTrack {
+  constructor(remap = false) {
+    this.remap = remap;
+    this.v = 0; // m/s
+    this.gear = 0;
+    this.phase = 'idle';
+    this.shift = 0;
+    this.torque = 0;
+    this.last = performance.now();
+  }
+  // Fica 1,5 s parado (como na largada de verdade) e então acelera fundo.
+  launch() {
+    if (this.phase === 'idle') {
+      this.phase = 'wait';
+      this.startAt = performance.now() + 1500;
+      this.gear = 0;
+    }
+  }
+  rpmNow() {
+    const fromWheel = (this.v / WHEEL_R) * GEARS[this.gear] * FINAL * (60 / (2 * Math.PI));
+    if (this.phase === 'launch') return Math.max(this.gear === 0 ? 1500 : 1000, fromWheel);
+    return Math.max(800, fromWheel);
+  }
+  tick() {
+    const now = performance.now();
+    let dt = Math.min(1, (now - this.last) / 1000);
+    this.last = now;
+    while (dt > 0) {
+      const h = Math.min(0.01, dt);
+      dt -= h;
+      if (this.phase === 'wait' && now >= this.startAt) this.phase = 'launch';
+      const rpm = this.rpmNow();
+      if (this.phase === 'launch') {
+        let T = engineTorque(rpm) * (this.remap ? 1.2 : 1);
+        if (this.shift > 0) {
+          this.shift -= h;
+          T *= 0.4;
+        }
+        if (rpm > 3900 && this.gear < GEARS.length - 1) {
+          this.gear++;
+          this.shift = 0.3;
+        }
+        this.torque = T;
+        const drive = (T * GEARS[this.gear] * FINAL * EFF) / WHEEL_R;
+        const resist = 0.013 * MASS * 9.81 + 0.5 * 1.2 * 0.95 * this.v * this.v;
+        this.v += Math.min(4.5, (drive - resist) / MASS) * h;
+        if (this.v >= 132 / 3.6) this.phase = 'brake';
+      } else if (this.phase === 'brake') {
+        this.torque = 0;
+        this.v = Math.max(0, this.v - 6 * h);
+        while (this.gear > 0 && this.rpmNow() < 1200) this.gear--;
+        if (this.v === 0) this.phase = 'idle';
+      } else {
+        this.torque = 30;
+      }
+    }
+  }
+  state() {
+    this.tick();
+    const rpm = this.rpmNow();
+    const full = this.phase === 'launch';
+    const tq = this.torque / 400;
+    return {
+      rpm,
+      speed: this.v * 3.6,
+      throttle: full ? 100 : 0,
+      load: full ? 100 : 15,
+      coolant: 90,
+      iat: 34,
+      ecuVolt: 14.1,
+      fuel: 60,
+      maf: full ? 20 + rpm * 0.035 : 8,
+      map: full ? Math.min(250, 101 + 140 * tq) : 103,
+      stft: 0,
+      ltft: 2,
+      rail: full ? 400 + 1400 * Math.min(tq, 1.1) : 350,
+      torquePct: tq * 100,
+      demandPct: full ? 100 * (this.remap ? 1.2 : 1) : 5,
+      baro: 101,
+      refTorque: 400,
+    };
+  }
 }
 
 // Converte valor -> bytes (inverso das fórmulas em obd.js).
@@ -41,6 +141,11 @@ const ENC = {
   '0B': (v) => h2(v),
   '06': (v) => h2((v * 128) / 100 + 128),
   '07': (v) => h2((v * 128) / 100 + 128),
+  '23': (v) => h4(Math.round((v * 100) / 10)),
+  '62': (v) => h2(v + 125),
+  '61': (v) => h2(v + 125),
+  '33': (v) => h2(v),
+  '63': (v) => h4(Math.round(v)),
 };
 
 function supportMask(base) {
@@ -50,7 +155,7 @@ function supportMask(base) {
     const n = parseInt(pid, 16);
     if (n > b && n <= b + 32) mask |= 1 << (31 - (n - b - 1));
   }
-  if (b + 32 < 0x60) mask |= 1; // indica que existe a próxima faixa
+  if (b + 32 < 0x80) mask |= 1; // indica que existe a próxima faixa
   return (mask >>> 0).toString(16).toUpperCase().padStart(8, '0');
 }
 
@@ -99,12 +204,13 @@ export class SimElm {
       this.pending = [];
       return '44';
     }
-    if (/^01(00|20|40)$/.test(cmd)) return '41' + cmd.slice(2) + supportMask(cmd.slice(2));
+    if (/^01(00|20|40|60)$/.test(cmd)) return '41' + cmd.slice(2) + supportMask(cmd.slice(2));
     const pid = cmd.slice(2);
     const p = PIDS.find((x) => x.pid === pid);
     if (cmd.startsWith('01') && p) {
       const t = (performance.now() - this.t0) / 1000;
-      return '41' + pid + ENC[pid](carState(t)[p.key]);
+      const st = this.track ? this.track.state() : carState(t);
+      return '41' + pid + ENC[pid](st[p.key]);
     }
     return 'NO DATA';
   }

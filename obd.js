@@ -23,6 +23,11 @@ export const PIDS = [
   { pid: '0B', key: 'map', name: 'Pressão coletor', unit: 'kPa', bytes: 1, dec: 0, f: (a) => a },
   { pid: '06', key: 'stft', name: 'Correção curta (B1)', unit: '%', bytes: 1, dec: 1, f: (a) => ((a - 128) * 100) / 128 },
   { pid: '07', key: 'ltft', name: 'Correção longa (B1)', unit: '%', bytes: 1, dec: 1, f: (a) => ((a - 128) * 100) / 128 },
+  { pid: '23', key: 'rail', name: 'Pressão do rail', unit: 'bar', bytes: 2, dec: 0, f: (a, b) => ((a * 256 + b) * 10) / 100 },
+  { pid: '62', key: 'torquePct', name: 'Torque real', unit: '%', bytes: 1, dec: 0, f: (a) => a - 125 },
+  { pid: '61', key: 'demandPct', name: 'Torque pedido', unit: '%', bytes: 1, dec: 0, f: (a) => a - 125 },
+  { pid: '33', key: 'baro', name: 'Pressão atmosférica', unit: 'kPa', bytes: 1, dec: 0, gauge: false, f: (a) => a },
+  { pid: '63', key: 'refTorque', name: 'Torque de referência', unit: 'Nm', bytes: 2, dec: 0, gauge: false, f: (a, b) => a * 256 + b },
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
