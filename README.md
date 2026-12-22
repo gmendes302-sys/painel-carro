@@ -10,6 +10,9 @@ App web (PWA) para Android que lê, em tempo real:
 
 - **Modo desempenho**: cronometra 0–100, 60–100 e 80–120 km/h sozinho, estima a potência pela aceleração e pelo peso, registra torque, turbo e pressão do rail informados pela central e compara duas medições (por exemplo, antes e depois de um remap) com curvas de potência e torque por rotação.
 
+- **Levantamento do carro** (⚙ → Conexões): pergunta à central tudo o que ela informa (dados em tempo real, centrais que respondem, monitores de emissão, testes internos do modo 06 com a folga até o limite, freeze frame) e gera um relatório JSON. Só leitura.
+- **Histórico de viagens**: cada viagem vira um resumo (km, tempo, aquecimento, temperatura máxima, tensão, turbo em carga plena) e a aba Histórico mostra as tendências e o que cada uma pode indicar.
+
 Também mostra alertas (superaquecimento, bateria fraca, alternador), mantém a tela ligada e exporta a sessão em CSV.
 
 ## Como usar
@@ -41,6 +44,8 @@ node test/unit.mjs            # testes de decodificação
 | `sim.js` | Simuladores de carro e bateria (modo demonstração) |
 | `vehicle.js` | Dados do veículo (VIN, modo 09) e cadastro manual |
 | `perf.js` | Cronômetro, estimativa de potência, curvas e gráfico do modo desempenho |
+| `survey.js` | Levantamento do carro (modos 01, 02, 06 e 09) |
+| `trips.js` | Gravação e tendências das viagens |
 | `app.js` | Interface, alertas, gravação, diagnóstico com o Claude |
 
 ## Próximos passos

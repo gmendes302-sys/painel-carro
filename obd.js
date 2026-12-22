@@ -33,7 +33,7 @@ export const PIDS = [
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Separa a resposta do ELM em linhas só com hexadecimais (sem espaços).
-function hexLines(resp) {
+export function hexLines(resp) {
   return resp
     .toUpperCase()
     .split(/[\r\n]+/)
@@ -56,9 +56,9 @@ export function decodePid(resp, p) {
 }
 
 // Lê a máscara de PIDs suportados (resposta a 0100, 0120, 0140...).
-export function parseSupported(resp, base) {
+export function parseSupported(resp, base, mode = '41') {
   const out = new Set();
-  const prefix = '41' + base;
+  const prefix = mode + base;
   for (const line of hexLines(resp)) {
     if (!line.startsWith(prefix)) continue;
     const data = line.slice(prefix.length, prefix.length + 8);

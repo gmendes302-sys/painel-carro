@@ -3,6 +3,8 @@ import crypto from 'node:crypto';
 import { PIDS, decodePid, parseSupported, parseDtcs, dtcFromHex, parseMode09 } from '../obd.js';
 import { decodeVin } from '../vehicle.js';
 import { PerfSession } from '../perf.js';
+import { parseEcus, decodeReadiness, parseMode06 } from '../survey.js';
+import { TripRecorder } from '../trips.js';
 import { decodePacket, aesEncryptNoPad } from '../bm2.js';
 
 const P = (k) => PIDS.find((p) => p.key === k);
@@ -66,5 +68,43 @@ assert.deepEqual(decodeVin('9BWZZZ377ST004251'), { maker: 'Volkswagen (Brasil)',
   const seq = [0, 0, 10, 20, 30, 40, 50, 55, 48, 40, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30];
   seq.forEach((v, i) => ps.addSpeed(i * 0.5, v));
   assert.equal(out, null);
+}
+
+// Levantamento: centrais, monitores e testes internos
+assert.deepEqual(parseEcus('7E8064100BE3FA813\r7E90641009818A001').map((e) => e.name), ['Motor', 'Câmbio']);
+assert.deepEqual(parseEcus('18DAF1100641008000000').map((e) => e.id), ['18DAF110']);
+const rd = decodeReadiness([0x82, 0x0f, 0xeb, 0x40]);
+assert.equal(rd.diesel, true);
+assert.equal(rd.dtcCount, 2);
+assert.equal(rd.monitors.find((m) => m.name.includes('DPF')).complete, false);
+assert.equal(rd.monitors.find((m) => m.name === 'EGR/VVT').complete, true);
+const m06 = parseMode06('013\r0:46B0820B0300\r1:00000350000000', 'B0');
+assert.equal(m06.length, 1);
+assert.equal(m06[0].pass, true);
+assert.ok(m06[0].margin > 9 && m06[0].margin < 10, `margem ${m06[0].margin}`);
+const mis = parseMode06('00A\r0:46A20B240002\r1:00000040000000', 'A2');
+assert.ok(mis[0].margin > 95, 'falha de combustão baixa é boa (só limite máximo)');
+
+// Viagens: 10 min a 60 km/h, aquecendo de 30 para 90 °C, depois motor desligado
+{
+  let saved = null;
+  const tr = new TripRecorder((t) => (saved = t));
+  let now = 1000;
+  for (let i = 0; i < 600; i++, now++) {
+    tr.tick({ rpm: 1800, speed: 60, coolant: Math.min(90, 30 + i / 5), ecuVolt: 14.1, throttle: i === 300 ? 95 : 20, map: 230, baro: 100 }, {}, now);
+  }
+  for (let i = 0; i < 100; i++, now++) tr.tick({ rpm: 0, speed: 0 }, {}, now);
+  assert.ok(saved, 'viagem deveria ser salva');
+  assert.equal(saved.km, 10);
+  assert.equal(saved.warmupMin, 4.2); // 30 -> 80 °C em 250 s
+  assert.equal(saved.maxBoostFull, 1.3);
+  assert.equal(saved.avgVolt, 14.1);
+}
+{
+  let saved = null;
+  const tr = new TripRecorder((t) => (saved = t));
+  for (let i = 0; i < 30; i++) tr.tick({ rpm: 900, speed: 0 }, {}, i);
+  tr.end();
+  assert.equal(saved, null, 'viagem curta não é salva');
 }
 console.log('Todos os testes passaram');

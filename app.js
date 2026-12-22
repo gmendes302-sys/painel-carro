@@ -2,6 +2,8 @@ import { Elm327, PIDS, parseSupported, decodePid, parseDtcs } from './obd.js';
 import { BatteryMonitor } from './bm2.js';
 import { SimElm, SimBattery, SimTrack } from './sim.js';
 import { PerfSession, SEGMENTS, loadRuns, saveRuns, drawCurveChart } from './perf.js';
+import { runSurvey, HIGHLIGHTS, PID_NAMES } from './survey.js';
+import { TripRecorder, loadTrips, saveTrips, TRENDS } from './trips.js';
 import { readVehicleInfo, decodeVin, MANUAL_FIELDS, loadManual, saveManual } from './vehicle.js';
 
 const $ = (s) => document.querySelector(s);
@@ -23,6 +25,9 @@ const state = {
   perf: null,
   runs: loadRuns(),
   cmp: [],
+  trips: loadTrips(),
+  surveying: false,
+  survey: JSON.parse(localStorage.getItem('painel-carro:levantamento') || 'null'),
 };
 
 // ---------- utilidades ----------
@@ -46,9 +51,10 @@ function drawSpark(canvas, data, color = '#4da3ff', opts = {}) {
   if (opts.min != null) min = Math.min(min, opts.min);
   if (opts.max != null) max = Math.max(max, opts.max);
   if (max - min < 1e-6) { max += 1; min -= 1; }
-  const x = (i) => (i / (HIST - 1)) * w;
+  const N = opts.fit ? Math.max(data.length, 2) : HIST;
+  const x = (i) => (i / (N - 1)) * w;
   const y = (v) => h - 3 - ((v - min) / (max - min)) * (h - 6);
-  const off = HIST - data.length;
+  const off = N - data.length;
   if (opts.bands) {
     for (const b of opts.bands) {
       ctx.fillStyle = b.color;
@@ -65,10 +71,12 @@ function drawSpark(canvas, data, color = '#4da3ff', opts = {}) {
 }
 
 // ---------- abas ----------
-document.querySelectorAll('.tabs button').forEach((b) =>
+document.querySelectorAll('button[data-tab]').forEach((b) =>
   b.addEventListener('click', () => {
-    document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('active', x === b));
-    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + b.dataset.tab));
+    const tab = b.dataset.tab;
+    document.querySelectorAll('button[data-tab]').forEach((x) => x.classList.toggle('active', x.dataset.tab === tab));
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + tab));
+    window.scrollTo(0, 0);
     redrawAll();
   })
 );
@@ -115,6 +123,7 @@ function redrawAll() {
   PIDS.forEach(updateGauge);
   drawBatChart();
   renderCompare();
+  renderTrends();
 }
 
 // ---------- bateria ----------
@@ -171,7 +180,10 @@ function checkAlerts() {
   else if (v.coolant > 100) a.push(['warn', `Temperatura do motor alta: ${fmt(v.coolant)} °C`]);
   if (state.batVoltage != null) {
     const [msg, cls] = batteryStatus(state.batVoltage, isRunning());
-    if (cls === 'bad') a.push(['bad', `Bateria: ${msg} (${fmt(state.batVoltage, 2)} V)`]);
+    // só alerta se durar 30 s (logo após a partida a tensão oscila)
+    if (cls === 'bad') state.batBadSince ??= Date.now();
+    else state.batBadSince = null;
+    if (cls === 'bad' && Date.now() - state.batBadSince > 30000) a.push(['bad', `Bateria: ${msg} (${fmt(state.batVoltage, 2)} V)`]);
   }
   if (v.fuel != null && v.fuel < 10) a.push(['warn', `Combustível na reserva: ${fmt(v.fuel)}%`]);
   $('#alerts').innerHTML = a.map(([c, m]) => `<div class="alert ${c === 'warn' ? 'warn' : ''}">${m}</div>`).join('');
@@ -307,6 +319,10 @@ async function pollLoop() {
   const fails = {};
   let i = 0;
   while (state.polling && state.obd?.connected) {
+    if (state.surveying) {
+      await new Promise((r) => setTimeout(r, 300)); // levantamento em andamento usa o adaptador
+      continue;
+    }
     let batch;
     if (state.perf) {
       batch = [byPid('0D'), byPid('0C'), byPid('0D')].filter(Boolean);
@@ -335,6 +351,8 @@ async function pollLoop() {
 }
 
 function onObdDisconnected() {
+  tripRec.end();
+  $('#trip-now').textContent = '';
   state.polling = false;
   state.obd = null;
   $('#st-obd').classList.remove('on');
@@ -673,8 +691,163 @@ function renderCompare() {
 
 renderRuns();
 
+// ---------- levantamento do carro ----------
+function renderSurvey() {
+  const r = state.survey;
+  $('#btn-survey-dl').hidden = !r;
+  if (!r) return;
+  const m01 = Object.keys(r.modo01);
+  const has = (pid) => m01.includes(pid);
+  const tests = r.modo06 || [];
+  const near = tests.filter((t) => !t.pass || (t.margin != null && t.margin < 15));
+  const d = new Date(r.data);
+  const parts = [];
+  parts.push(`<p class="sub">Feito em ${d.toLocaleDateString('pt-BR')} ${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} · ${esc(r.protocolo || '')}${r.tensaoAdaptador ? ' · ' + esc(r.tensaoAdaptador) : ''}</p>`);
+  parts.push(`<h3>Centrais que responderam (${r.centrais.length})</h3><ul>${r.centrais.map((c) => `<li>${esc(c.name)} <span class="no">(${c.id})</span></li>`).join('') || '<li class="no">Nenhuma identificada</li>'}</ul>`);
+  parts.push(`<h3>Itens importantes para prever falhas</h3><ul>${HIGHLIGHTS.map(([pid, name]) =>
+    `<li class="${has(pid) ? 'ok' : 'no'}">${has(pid) ? '✔' : '✖'} ${name}${has(pid) && r.modo01[pid].valor ? ` <span class="no">(${esc(r.modo01[pid].valor)})</span>` : ''}</li>`).join('')}</ul>`);
+  if (r.prontidao) {
+    const mons = r.prontidao.monitors;
+    parts.push(`<h3>Monitores de emissão (${r.prontidao.diesel ? 'diesel' : 'gasolina'})</h3><ul>${mons.map((x) =>
+      `<li class="${x.complete ? 'ok' : 'warnc'}">${x.complete ? '✔ pronto' : '… incompleto'} · ${esc(x.name)}</li>`).join('')}</ul>`);
+  }
+  parts.push(`<h3>Testes internos da central (${tests.length})</h3>`);
+  if (tests.length) {
+    parts.push(near.length
+      ? `<ul>${near.map((t) => `<li class="warnc">${esc(t.nome)} (teste ${t.tid}): ${t.pass ? `${Math.round(t.margin)}% de folga até o limite` : 'REPROVADO'}</li>`).join('')}</ul>`
+      : '<p class="sub ok">Todos aprovados com folga.</p>');
+  } else parts.push('<p class="sub">Nenhum teste disponível.</p>');
+  if (r.freezeFrame) {
+    parts.push(`<h3>Freeze frame (${esc(r.freezeFrame.codigo)})</h3><ul>${Object.entries(r.freezeFrame).filter(([k]) => k !== 'codigo').map(([k, v]) => `<li>${esc(k)}: ${esc(v)}</li>`).join('')}</ul>`);
+  }
+  parts.push(`<h3>Todos os dados em tempo real (${m01.length})</h3><div class="pid-chips">${m01.map((p) => `<span title="${esc(r.modo01[p].bruto || '')}">${p} · ${esc(PID_NAMES[p] || r.modo01[p].nome)}</span>`).join('')}</div>`);
+  const m09 = Object.entries(r.modo09 || {});
+  if (m09.length) parts.push(`<h3>Informações do veículo</h3><ul>${m09.map(([, x]) => `<li>${esc(x.nome)}${x.valor ? ': ' + esc(x.valor) : ''}</li>`).join('')}</ul>`);
+  if (r.erros?.length) parts.push(`<p class="sub">${r.erros.length} pergunta(s) sem resposta (normal: nem todo carro responde a tudo).</p>`);
+  $('#survey-result').innerHTML = `<div class="survey">${parts.join('')}</div>`;
+}
+
+$('#btn-survey').addEventListener('click', async () => {
+  if (!state.obd) return alert('Conecte o adaptador OBD2 primeiro (ou inicie a demonstração).');
+  if (state.surveying) return;
+  state.surveying = true;
+  $('#btn-survey').disabled = true;
+  await new Promise((r) => setTimeout(r, 400)); // deixa a leitura em andamento terminar
+  try {
+    state.survey = await runSurvey(state.obd, (msg) => ($('#survey-progress').textContent = msg));
+    localStorage.setItem('painel-carro:levantamento', JSON.stringify(state.survey));
+    log(`Levantamento: ${Object.keys(state.survey.modo01).length} PIDs, ${state.survey.modo06.length} testes`);
+    $('#survey-progress').textContent = 'Pronto. Baixe o relatório e mande para o Claude para planejarmos os próximos recursos.';
+    renderSurvey();
+  } catch (e) {
+    $('#survey-progress').textContent = `Erro no levantamento: ${e.message}`;
+  } finally {
+    state.surveying = false;
+    $('#btn-survey').disabled = false;
+  }
+});
+
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+}
+
+$('#btn-survey-dl').addEventListener('click', () => {
+  const r = state.survey;
+  if (!r) return;
+  download(`levantamento-${r.data.slice(0, 10)}.json`, JSON.stringify(r, null, 2), 'application/json');
+});
+
+renderSurvey();
+
+// ---------- histórico de viagens ----------
+const tripRec = new TripRecorder((trip) => {
+  state.trips.push(trip);
+  saveTrips(state.trips);
+  log(`Viagem salva: ${trip.km} km em ${trip.minutes} min`);
+  renderTrips();
+  renderTrends();
+});
+
+function renderTrips() {
+  const box = $('#trip-list');
+  if (!state.trips.length) {
+    box.innerHTML = '<p class="sub">Nenhuma viagem ainda. Elas são gravadas sozinhas quando o OBD está conectado e o motor ligado.</p>';
+    return;
+  }
+  box.innerHTML = [...state.trips].reverse().slice(0, 50).map((t) => {
+    const d = new Date(t.start);
+    const nums = [
+      `${fmt(t.km, 1)} km`, `${fmt(t.minutes, 0)} min`, `média ${t.avgSpeed} km/h`, `${t.idlePct}% parado`,
+      t.warmupMin != null && `aqueceu em ${fmt(t.warmupMin, 1)} min`,
+      t.maxCoolant != null && `máx. ${t.maxCoolant} °C`,
+      t.avgVolt != null && `${fmt(t.avgVolt, 2)} V`,
+      t.maxBoostFull != null && `turbo ${fmt(t.maxBoostFull, 2)} bar`,
+    ].filter(Boolean).join(' · ');
+    return `<div class="run" style="grid-template-columns:1fr">
+      <div><div class="name">${d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' })} ${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}${t.demo ? ' <span class="meta">(demonstração)</span>' : ''}</div>
+      <div class="nums">${nums}</div></div></div>`;
+  }).join('');
+}
+
+function renderTrends() {
+  const box = $('#trend-cards');
+  if (!box || !$('#tab-historico').classList.contains('active')) return;
+  const real = state.trips.filter((t) => !t.demo);
+  const trips = real.length ? real : state.trips;
+  box.innerHTML = TRENDS.map((tr) => {
+    const vals = trips.map((t) => t[tr.key]).filter((x) => x != null);
+    const last = vals.at(-1);
+    let delta = '';
+    if (vals.length >= 6) {
+      // compara as 3 últimas viagens com a média das anteriores
+      const recent = vals.slice(-3).reduce((a, b) => a + b, 0) / 3;
+      const base = vals.slice(0, -3).reduce((a, b) => a + b, 0) / (vals.length - 3);
+      const pct = ((recent - base) / Math.abs(base || 1)) * 100;
+      const worse = tr.key === 'maxBoostFull' || tr.key.endsWith('Volt') ? pct < -5 : pct > 10;
+      const pctTxt = Math.abs(pct) < 0.5 ? 'estável' : `${pct > 0 ? '+' : ''}${fmt(pct, 0)}%`;
+      delta = `<div class="delta ${worse ? 'bad' : ''}">${pctTxt} nas últimas 3 viagens${worse ? ' · ' + tr.hint : ''}</div>`;
+    } else if (vals.length) {
+      delta = `<div class="delta">${vals.length} de 6 viagens para calcular a tendência</div>`;
+    }
+    return `<div class="card trend">
+      <div class="vh-top"><div class="label">${tr.name}</div><div class="value">${last != null ? fmt(last, tr.dec) : '--'}<small> ${tr.unit}</small></div></div>
+      <canvas class="chart" data-key="${tr.key}"></canvas>${delta || `<div class="delta">Sem dados ainda.</div>`}</div>`;
+  }).join('');
+  box.querySelectorAll('canvas').forEach((c) => {
+    const vals = trips.map((t) => t[c.dataset.key]).filter((x) => x != null).slice(-HIST);
+    const tr = TRENDS.find((x) => x.key === c.dataset.key);
+    const mid = vals.length ? (Math.min(...vals) + Math.max(...vals)) / 2 : 0;
+    // escala mínima: variações pequenas não parecem quedas grandes
+    drawSpark(c, vals, '#4da3ff', { fit: true, min: mid - tr.span / 2, max: mid + tr.span / 2 });
+  });
+}
+
+$('#btn-trips-csv').addEventListener('click', () => {
+  if (!state.trips.length) return alert('Nenhuma viagem gravada ainda.');
+  const cols = Object.keys(state.trips.at(-1));
+  const lines = [cols.join(';'), ...state.trips.map((t) => cols.map((c) => (typeof t[c] === 'number' ? String(t[c]).replace('.', ',') : t[c] ?? '')).join(';'))];
+  download('viagens.csv', lines.join('\n'), 'text/csv');
+});
+$('#btn-trips-clear').addEventListener('click', () => {
+  if (!confirm('Apagar todas as viagens gravadas?')) return;
+  state.trips = [];
+  saveTrips([]);
+  renderTrips();
+  renderTrends();
+});
+
+renderTrips();
+
 // ---------- gravação ----------
 setInterval(() => {
+  if (state.obd && !state.surveying) {
+    tripRec.tick(state.values, { battery: state.batVoltage, dtcCount: state.vehicle.dtcCount, demo: state.obd instanceof SimElm });
+    const t = tripRec.trip;
+    $('#trip-now').textContent = t ? `gravando viagem · ${fmt(t.km, 1)} km · ${fmt(t.seconds / 60, 0)} min` : '';
+  }
   if (!state.obd && !state.bat) return;
   state.session.push({ hora: new Date().toISOString(), ...state.values, bateria: state.batVoltage });
   if (state.session.length > 36000) state.session.shift(); // ~10 h

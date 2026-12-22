@@ -148,14 +148,25 @@ const ENC = {
   '63': (v) => h4(Math.round(v)),
 };
 
+// Dados extras de diesel que o simulador informa só para o levantamento (bytes brutos).
+const EXTRA = {
+  '5C': '87', // óleo 95 °C
+  '5E': '0190', // 20 L/h
+  '7A': '070012003A', // pressão do DPF
+  '7C': '0F0C80', // temperatura do DPF
+  '78': '0F0C800BB8', // temperatura dos gases de escape
+  '85': '1F0000000064', // ARLA 32
+  A6: '001BC5A0', // hodômetro 182.000 km
+};
+
 function supportMask(base) {
   const b = parseInt(base, 16);
   let mask = 0;
-  for (const pid of [...PIDS.map((p) => p.pid), '01', '1C', '21', '31', '51']) {
+  for (const pid of [...PIDS.map((p) => p.pid), '01', '1C', '21', '31', '51', ...Object.keys(EXTRA)]) {
     const n = parseInt(pid, 16);
     if (n > b && n <= b + 32) mask |= 1 << (31 - (n - b - 1));
   }
-  if (b + 32 < 0x80) mask |= 1; // indica que existe a próxima faixa
+  if (b + 32 < 0xc0) mask |= 1; // indica que existe a próxima faixa
   return (mask >>> 0).toString(16).toUpperCase().padStart(8, '0');
 }
 
@@ -167,6 +178,29 @@ function canMultiFrame(bytes) {
   return lines.join('\r');
 }
 const ascii = (t) => [...t].map((c) => c.charCodeAt(0));
+
+// Máscara de suportados para uma faixa (base) a partir de uma lista, com bit de continuação.
+function maskFrom(base, list, lastBase) {
+  const b = parseInt(base, 16);
+  let mask = 0;
+  for (const id of list) {
+    const n = parseInt(id, 16);
+    if (n > b && n <= b + 32) mask |= 1 << (31 - (n - b - 1));
+  }
+  if (b < parseInt(lastBase, 16)) mask |= 1;
+  return (mask >>> 0).toString(16).toUpperCase().padStart(8, '0');
+}
+// Testes internos simulados: MID, TID, unidade, valor, mínimo, máximo.
+const SIM_TESTS = {
+  '31': [['80', '0A', 0x0200, 0x0100, 0x0400]],
+  '85': [['91', '0A', 0x0e10, 0x0c80, 0x1000]],
+  A2: [['0B', '24', 0x0002, 0, 0x0040]],
+  A3: [['0B', '24', 0x0000, 0, 0x0040]],
+  A4: [['0B', '24', 0x0001, 0, 0x0040]],
+  A5: [['0B', '24', 0x0000, 0, 0x0040]],
+  B0: [['82', '0B', 0x0300, 0, 0x0350]],
+};
+const w = (n) => [n >> 8, n & 0xff];
 
 export class SimElm {
   constructor() {
@@ -187,6 +221,22 @@ export class SimElm {
     if (!this.connected) throw new Error('Adaptador desconectado');
     cmd = cmd.toUpperCase().replace(/\s/g, '');
     if (cmd === 'ATI') return 'ELM327 v1.5';
+    if (cmd === 'ATH1' || cmd === 'ATH0') {
+      this.headers = cmd === 'ATH1';
+      return 'OK';
+    }
+    if (cmd === 'ATRV') return this.track?.phase === 'idle' ? '12.6V' : '14.1V';
+    if (cmd === '0100' && this.headers) return '7E8064100' + supportMask('00') + '\r7E90641009818A001';
+    if (/^06(00|20|40|60|80|A0)$/.test(cmd)) return '46' + cmd.slice(2) + maskFrom(cmd.slice(2), Object.keys(SIM_TESTS), 'A0');
+    if (cmd.startsWith('06') && SIM_TESTS[cmd.slice(2)]) {
+      const mid = parseInt(cmd.slice(2), 16);
+      return canMultiFrame([0x46, ...SIM_TESTS[cmd.slice(2)].flatMap(([tid, uas, v, mn, mx]) => [mid, parseInt(tid, 16), parseInt(uas, 16), ...w(v), ...w(mn), ...w(mx)])]);
+    }
+    if (cmd === '0900') return '4900' + maskFrom('00', ['02', '04', '06', '0A'], '00');
+    if (cmd === '0906') return canMultiFrame([0x49, 0x06, 0x01, 0x12, 0x34, 0xab, 0xcd]);
+    if (cmd === '020200') return this.dtcs.length ? '420200' + this.dtcs[0] : '4202000000';
+    const ff = { '020C00': '420C00' + h4(2150 * 4), '020D00': '420D00' + h2(62), '020500': '420500' + h2(88 + 40), '020400': '420400' + h2(180), '020B00': '420B00' + h2(160) };
+    if (ff[cmd]) return ff[cmd];
     if (cmd === 'ATDPN') return 'A6';
     if (cmd.startsWith('AT')) return 'OK';
     if (cmd === '03') return this.dtcs.length ? '43' + h2(this.dtcs.length) + this.dtcs.join('') : '4300';
@@ -194,7 +244,7 @@ export class SimElm {
     if (cmd === '0902') return canMultiFrame([0x49, 0x02, 0x01, ...ascii('93XSMULADK0123456')]);
     if (cmd === '0904') return canMultiFrame([0x49, 0x04, 0x01, ...ascii('SIM1234567890ABC')]);
     if (cmd === '090A') return canMultiFrame([0x49, 0x0a, 0x01, ...ascii('ECM-EngineControl'), 0, 0, 0]);
-    if (cmd === '0101') return '4101' + h2(this.dtcs.length ? 0x80 | this.dtcs.length : 0) + '076500';
+    if (cmd === '0101') return '4101' + h2(this.dtcs.length ? 0x80 | this.dtcs.length : 0) + '0FEB40';
     if (cmd === '011C') return '411C06';
     if (cmd === '0151') return '415104';
     if (cmd === '0121') return '41210' + '0F3';
@@ -204,7 +254,8 @@ export class SimElm {
       this.pending = [];
       return '44';
     }
-    if (/^01(00|20|40|60)$/.test(cmd)) return '41' + cmd.slice(2) + supportMask(cmd.slice(2));
+    if (/^01(00|20|40|60|80|A0)$/.test(cmd)) return '41' + cmd.slice(2) + supportMask(cmd.slice(2));
+    if (cmd.startsWith('01') && EXTRA[cmd.slice(2)]) return '41' + cmd.slice(2) + EXTRA[cmd.slice(2)];
     const pid = cmd.slice(2);
     const p = PIDS.find((x) => x.pid === pid);
     if (cmd.startsWith('01') && p) {

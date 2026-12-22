@@ -15,6 +15,7 @@
     <div class="status">
       <span><i id="st-obd" class="dot"></i>OBD</span>
       <span><i id="st-bat" class="dot"></i>Bateria</span>
+      <button class="gear" data-tab="conexoes" aria-label="Conexões e configurações" title="Conexões">⚙</button>
     </div>
   </header>
 
@@ -25,7 +26,7 @@
     <button data-tab="bateria">Bateria</button>
     <button data-tab="falhas">Falhas</button>
     <button data-tab="desempenho">Desempenho</button>
-    <button data-tab="conexoes">Conexões</button>
+    <button data-tab="historico">Histórico</button>
   </nav>
 
   <main>
@@ -129,7 +130,21 @@
       </div>
     </section>
 
+    <section id="tab-historico" class="tab">
+      <p class="sub" style="margin:0 0 10px">Cada viagem com o OBD conectado vira um resumo. Com algumas semanas de dados, as tendências abaixo mostram o que está mudando antes de virar defeito.</p>
+      <div id="trend-cards"></div>
+      <div class="card">
+        <div class="vh-top"><div class="label">Viagens</div><span class="sub" id="trip-now"></span></div>
+        <div id="trip-list" class="runs"></div>
+        <div class="row">
+          <button id="btn-trips-csv" class="ghost">Exportar CSV</button>
+          <button id="btn-trips-clear" class="danger">Apagar histórico</button>
+        </div>
+      </div>
+    </section>
+
     <section id="tab-conexoes" class="tab">
+      <h2 class="page-title">Conexões e configurações</h2>
       <p class="hint warn" id="bt-missing" hidden>Este navegador não tem Bluetooth Web. Use o <b>Chrome no Android</b>.</p>
 
       <div class="card">
@@ -148,6 +163,17 @@
           <button id="btn-bat-off" class="ghost">Desconectar</button>
         </div>
         <div id="bat-info" class="sub">Desconectado</div>
+      </div>
+
+      <div class="card">
+        <div class="label">Levantamento do carro</div>
+        <p class="sub">Pergunta à central tudo o que ela informa: dados em tempo real, testes internos, monitores e centrais que respondem. Só faz leituras; não altera nada no carro. Faça com a ignição ligada (de preferência com o motor ligado) e leva cerca de um minuto.</p>
+        <div class="row">
+          <button id="btn-survey">Fazer levantamento</button>
+          <button id="btn-survey-dl" class="ghost" hidden>Baixar relatório</button>
+        </div>
+        <p class="sub" id="survey-progress"></p>
+        <div id="survey-result"></div>
       </div>
 
       <div class="card">

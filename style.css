@@ -123,3 +123,21 @@ dialog h2 { margin: 0 0 4px; font-size: 18px; }
 .cmp .down { color: var(--bad); }
 .check { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text); margin-top: 8px; }
 .check input { width: 18px; height: 18px; accent-color: var(--accent); }
+
+/* engrenagem, histórico e levantamento */
+.gear { background: none; color: var(--muted); font-size: 20px; padding: 0 2px; line-height: 1; }
+.gear.active { color: var(--accent); }
+.page-title { font-size: 17px; margin: 0 0 10px; }
+.trend { margin-bottom: 10px; }
+.trend .vh-top .value { font-size: 22px; }
+.trend .delta { font-size: 12px; }
+.trend .delta.bad { color: var(--warn); }
+.trend .chart { height: 70px; margin: 6px 0 2px; }
+.survey h3 { font-size: 14px; margin: 14px 0 6px; }
+.survey ul { margin: 0; padding-left: 18px; font-size: 13px; }
+.survey li { margin: 2px 0; }
+.survey .ok { color: var(--ok); }
+.survey .no { color: var(--muted); }
+.survey .warnc { color: var(--warn); }
+.pid-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.pid-chips span { background: #262c38; border-radius: 6px; padding: 3px 7px; font-size: 11.5px; }
